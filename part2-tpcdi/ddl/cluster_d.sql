@@ -1,4 +1,4 @@
--- Cluster D tables (role 4): staging for DailyMarket, FactMarketHistory and FactWatches.
+-- Cluster D tables (role 4): staging for DailyMarket and WatchHistory, FactMarketHistory and FactWatches.
 -- Types follow the group rule: SK_T -> UInt64, BatchID -> UInt32, DATE -> Date32, NUM(m,n) -> Decimal(m,n).
 
 -- Staging for Batch1/DailyMarket.txt (historical format, no CDC columns).
@@ -13,6 +13,17 @@ CREATE TABLE IF NOT EXISTS stg_DailyMarket
 )
 ENGINE = MergeTree
 ORDER BY (DM_S_SYMB, DM_DATE);
+
+-- Staging for Batch1/WatchHistory.txt (historical format, no CDC columns).
+CREATE TABLE IF NOT EXISTS stg_WatchHistory
+(
+    W_C_ID   UInt64,
+    W_S_SYMB String,
+    W_DTS    DateTime64(3),  -- DateTime starts in 1970, DateTime64 goes back to 1900
+    W_ACTION String          -- 'ACTV' or 'CNCL'
+)
+ENGINE = MergeTree
+ORDER BY (W_C_ID, W_S_SYMB, W_DTS);
 
 -- FactMarketHistory.
 CREATE TABLE IF NOT EXISTS FactMarketHistory
