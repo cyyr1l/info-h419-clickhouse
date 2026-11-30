@@ -9,8 +9,8 @@ DimCompany and DimSecurity (unique keys, one current version, contiguous dates).
 Usage (from the repository root, ClickHouse running):
   python3 part2-tpcdi/scripts/load_cluster_a.py --sf 10
 
-DImessages belongs to cluster D. If it does not exist yet, it is created with the
-definition used by the cluster C test, so that the DimCompany alerts can be written.
+DImessages (cluster D) is created from ddl/dimessages_audit.sql if it does not exist yet,
+so that the DimCompany alerts can be written.
 
 Standard library only.
 """
@@ -30,10 +30,6 @@ PART2 = REPO / "part2-tpcdi"
 TABLES = ["DimDate", "DimTime", "Industry", "StatusType", "TaxRate", "TradeType", "DimBroker",
           "DimCompany", "DimSecurity", "Financial",
           "stg_FinWire", "stg_FinWire_CMP", "stg_FinWire_SEC", "stg_FinWire_FIN"]
-
-DIMESSAGES = """CREATE TABLE IF NOT EXISTS DImessages (MessageDateAndTime DateTime64(3), BatchID UInt32,
-    MessageSource Nullable(String), MessageText String, MessageType String, MessageData Nullable(String))
-ENGINE = MergeTree ORDER BY (BatchID, MessageDateAndTime)"""
 
 # Reference tables: same number of rows as their source file.
 REFERENCE_FILES = {"DimDate": "Date.txt", "DimTime": "Time.txt", "Industry": "Industry.txt",
@@ -121,7 +117,8 @@ def main(argv=None):
     for name in ("ddl/staging_cluster_a.sql", "ddl/cluster_a.sql"):
         for sql in statements((PART2 / name).read_text()):
             ch.query(sql, db)
-    ch.query(DIMESSAGES, db)
+    for sql in statements((PART2 / "ddl" / "dimessages_audit.sql").read_text()):
+        ch.query(sql, db)          # DImessages and Audit (role 4), CREATE TABLE IF NOT EXISTS
     ch.query("DELETE FROM DImessages WHERE BatchID = 1 AND MessageSource = 'DimCompany'", db)
     print(f"Created the cluster A tables in {db}")
 
