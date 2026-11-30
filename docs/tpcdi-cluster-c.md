@@ -96,7 +96,12 @@ These are reading notes for the historical load (weeks 6–7) and the incrementa
 - **Dimension keys of a new trade:**
   - SK_SecurityID and SK_CompanyID come from DimSecurity where Symbol = T_S_SYMB and IsCurrent = 1.
   - SK_AccountID, SK_CustomerID and SK_BrokerID come from DimAccount where AccountID = T_CA_ID and IsCurrent = 1.
-- **An update keeps:** these keys, SK_CreateDateID/SK_CreateTimeID and BatchID.
+- **An update keeps:** these keys and SK_CreateDateID/SK_CreateTimeID.
+- **BatchID: the batch of the latest change** (decided 29 Nov, see section 9).
+  - §4.6.7.2 says BatchID is set "at the time the record is initially created".
+  - But the audit test 'DimTrade date check' requires the close date of a BatchID 1 row to lie in Batch1. At SF 10, 429 trades of Batch1 close in Batch2, so they must carry BatchID 2.
+  - The same test lets a 'Limit' trade with BatchID 2 or 3 keep a create date back to Batch1. That only happens when the BatchID follows the update.
+  - The Databricks implementation (shannon-barrow/databricks-tpc-di, where our copy of the Appendix SQL comes from) also overwrites BatchID on update.
 - **Alerts:** as in the historical load.
 - **Our approach (decision 2 of the protocol):**
   - DimTrade is a `ReplacingMergeTree ORDER BY TradeID` without a version column, so the last inserted row of a TradeID wins.
@@ -164,7 +169,7 @@ We read the DIGen output with ClickHouse `file()` (CSV format, `|` delimiter). E
 | `part2-tpcdi/etl/dimtrade_historical.sql` | DimTrade and its two alerts |
 | `part2-tpcdi/etl/factcashbalances_historical.sql` | daily running balance per account |
 | `part2-tpcdi/etl/factholdings_historical.sql` | holdings from DimTrade (`FINAL`) |
-| `part2-tpcdi/scripts/test_cluster_c.py` | runs all of the above on DIGen data and checks the result |
+| `part2-tpcdi/scripts/test_cluster_c.py` | runs all of the above, and the incremental files of section 9, on DIGen data and checks the result |
 
 **Order inside the Historical Load:**
 1. the staging load;
@@ -185,13 +190,58 @@ We read the DIGen output with ClickHouse `file()` (CSV format, `|` delimiter). E
 **Test:** `python3 part2-tpcdi/scripts/test_cluster_c.py --sf 10`, with the ClickHouse container running and DIGen output in `data/tpcdi/sf10/`.
 - The test uses a throwaway database. DimDate, DimTime, StatusType and TradeType come from the real files.
 - DimSecurity and DimAccount are synthetic history-tracking stand-ins: a quarter of the symbols and a third of the accounts get a second version.
-- 19 checks:
+- 19 checks after the Historical Load:
   - the DIGen audit values (T_NEW, T_CanceledTrades, both alert counts, HH_RECORDS);
   - the cluster C tests of `tpcdi_audit.sql`;
   - version validity with an exclusive end date;
   - the running balance across a surrogate-key change.
 - On 10 Nov, all 19 checks pass at SF 3 and SF 10 on ClickHouse 26.8.24.9.
+- Since 29 Nov the test also runs both incremental batches (section 9). `--batches 1` runs the Historical Load only.
 
-**Still to do:**
-- The incremental batches (weeks 8–9). The SF 10 facts in section 6 already fix the rules: collapse the rows of each trade in CDC_DSN order, and update DimTrade before FactHoldings.
-- Step timing, once the orchestrator exists.
+**Still to do:** step timing, once the orchestrator exists.
+
+## 9. Incremental Updates: files and test (29 Nov)
+| File | What it does |
+|---|---|
+| `part2-tpcdi/etl/staging_cluster_c_incremental.sql` | loads `Trade.txt`, `CashTransaction.txt`, `HoldingHistory.txt` of the batch, with CDC_FLAG and CDC_DSN; parameter `{batch_dir:String}`, e.g. `data/tpcdi/sf10/Batch2` |
+| `part2-tpcdi/etl/dimtrade_incremental.sql` | DimTrade (new and updated trades) and its two alerts; parameter `{batch:UInt32}` |
+| `part2-tpcdi/etl/factcashbalances_incremental.sql` | one balance per account of the batch; parameters `{batch:UInt32}`, `{batch_date:String}` |
+| `part2-tpcdi/etl/factholdings_incremental.sql` | appends the holdings of the batch; parameter `{batch:UInt32}` |
+
+The parameter names are the ones of cluster B's `dimaccount_incremental.sql` (`batch`, `batch_date` from `BatchDate.txt`).
+
+**Order inside each Incremental Update:**
+1. the staging load (it can run at any time in the phase);
+2. DimTrade, after cluster B's DimAccount update of the same batch;
+3. FactCashBalances, after the same DimAccount update;
+4. FactHoldings, after DimTrade.
+
+**How the rules are implemented:**
+- **DimTrade:**
+  - The rows of each trade are collapsed into its latest state with `argMax(tuple(...), CDC_DSN)`. The tuple matters: `argMax` skips NULL arguments, and the prices are NULL in open-trade rows.
+  - A trade with an 'I' row takes its create date and time from that row, and its keys from the current DimSecurity and DimAccount rows.
+  - Any other trade takes them from its current DimTrade row (FINAL, filtered on TradeID, the sorting key).
+  - One full new row per trade is inserted, with BatchID = the batch. The ReplacingMergeTree keeps it over the older row.
+- **FactCashBalances:** the previous Cash is the latest row (by date) of any surrogate key of the AccountID, searched only for the accounts of the batch. The Batch Date is a CROSS JOIN, so a missing DimDate row inserts nothing (the check fails) instead of writing a 0 key.
+- **FactHoldings:** as in the Historical Load, reading only the batch's current trades from DimTrade FINAL.
+
+**Checked on the SF 10 Batch2 and Batch3 files:**
+- Every 'U' row is for a trade that exists: open in Batch1 or Batch2, or created earlier in the same file. No trade has a second 'I' row, and type, account, symbol and quantity never change between the rows of a trade.
+- At SF 10, 429 trades of Batch1 close in Batch2 and 2 stay open after an update (limit orders PNDG → SBMT). In Batch3, 413 older trades close.
+- CashTransaction has 637 and 642 rows for 611 and 621 accounts, all on the Batch Date. So each batch gives 611 and 621 FactCashBalances rows.
+- Every HH_T_ID of the batch completes in the batch's own Trade.txt.
+- With the real cluster A of main, the 1,923 symbols of the Batch2/3 trades each have exactly one current DimSecurity row, so the IsCurrent lookup cannot duplicate or drop a trade.
+
+**Test:** `python3 part2-tpcdi/scripts/test_cluster_c.py --sf 10` runs HL → IU1 → IU2 and checks after every batch: 70 checks, 51 of them on the incremental batches.
+- The stand-in DimSecurity holds the symbols of all three batches: the real one holds every security from the Historical Load on, and does not change later (§4.6.6.1).
+- A stand-in for cluster B's DimAccount update gives a third of each batch's accounts a new version on the Batch Date, and a first version to accounts not seen before.
+- The checks of an incremental batch:
+  - the cumulative T_NEW and T_CanceledTrades, the batch's alert counts and HH_RECORDS;
+  - 'DimTrade date check' for every BatchID so far;
+  - BatchID b on exactly the trades of the batch, and the latest status of each;
+  - the keys: new trades use the current account version, and older updated trades keep the key of an account changed in the same batch;
+  - FactCashBalances: one row per account on the Batch Date, the latest Cash equal to the sum of all the account's transactions so far, and balances that continue under a new key;
+  - at the end, 'DimTrade batches', 'FactHoldings batches', 'FactCashBalances batches' (3 BatchIDs).
+- On 29 Nov, all 70 checks pass at SF 3 and SF 10 on ClickHouse 26.8.24.9.
+- Keeping BatchID 1 on updated trades fails 'DimTrade date check' for BatchID 1: 429 trades after Batch2 and 842 after Batch3 (tried on 29 Nov).
+- Not tested yet: the real DimAccount update of cluster B, which does not exist yet.

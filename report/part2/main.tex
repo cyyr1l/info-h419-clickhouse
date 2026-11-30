@@ -292,12 +292,43 @@ writes in its audit files at SF-3, SF-10 and SF-100. At SF-10 this means
 1{,}300{,}824 trades, 76{,}173 of them canceled, 135 and 111 alerts, and
 1{,}205{,}282 holdings.
 
-\todo{cluster C in the incremental batches}
-% Weeks 8-9. Trade.txt only (CDC_FLAG I/U), several rows per trade in one
-% batch: collapse them in CDC_DSN order. Updates insert the full new row
-% (ReplacingMergeTree); keys of new trades from the current dimension
-% versions. FactCashBalances continues from the account's last Cash
-% (through AccountID). FactHoldings only appends.
+In the Incremental Updates (\S4.6.7--4.6.9), \path{Trade.txt},
+\path{CashTransaction.txt} and \path{HoldingHistory.txt} start with a
+\code{CDC\_FLAG} (`I' for a new row, `U' for an update) and a
+\code{CDC\_DSN} sequence number. There is no \path{TradeHistory.txt} any
+more. A batch covers a single day, the Batch Date. The rules that changed:
+\begin{itemize}
+  \item \textbf{Several rows per trade.} A trade often appears more than
+    once in one batch, for example created and completed on the same day.
+    The rows of each trade are first collapsed into its latest state, in
+    \code{CDC\_DSN} order. A new trade takes its create date and time from
+    its `I' row, and its keys from the current (\code{IsCurrent})
+    \code{DimSecurity} and \code{DimAccount} rows. An update keeps the create
+    date and time and the keys of the existing row. The close date and time
+    come from the row that completes or cancels the trade.
+  \item \textbf{Updates without \code{UPDATE}.} \code{DimTrade} is a
+    \code{ReplacingMergeTree} without a version column, so the last inserted
+    row of a \code{TradeID} wins. An update therefore inserts the complete
+    new row, with the kept columns read from the current row with
+    \code{FINAL}.
+  \item \textbf{\code{BatchID} of an updated trade.} \S4.6.7.2 says it is
+    set when the trade is created. The audit test `DimTrade date check',
+    however, requires the close date of a \code{BatchID}~1 trade to fall
+    inside Batch1, and 429 trades of Batch1 close in Batch2 at SF-10. We
+    therefore give an updated trade the \code{BatchID} of the update, which
+    is also what the Databricks implementation does. This is listed in the
+    deviations.
+  \item \textbf{Continuing the balance.} \code{Cash} is the latest balance
+    of the account plus the batch's total. The latest balance is searched
+    under every surrogate key of the \code{AccountID}, because the account
+    may have a new key since its last transaction (note of \S4.6.8.2).
+  \item \textbf{Holdings.} \code{FactHoldings} only appends rows, with the
+    same rules as the Historical Load, after \code{DimTrade} of the same
+    batch.
+\end{itemize}
+With stand-ins for \code{DimSecurity} and for the \code{DimAccount} updates
+of cluster~B, all the cluster~C audit tests and the DIGen counts pass after
+each of the three batches, at SF-3 and SF-10.
 
 \subsubsection{Cluster D: FactWatches, FactMarketHistory}
 % Writer: Paula (role 4).

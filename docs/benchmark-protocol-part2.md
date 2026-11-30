@@ -188,6 +188,7 @@ Charts are generated from these files by scripts only (④).
 - **Formal requirements:** no pricing (Clause 9), no full disclosure report (Clause 10), no independent auditor (Clause 11).
 - **Commits:** ClickHouse has no multi-statement transactions. While a large INSERT runs, its rows become visible part by part. §4.3.5.2 allows this, as long as the visible rows are complete. A phase is complete when all its statements have returned.
 - **Ported queries:** the queries of Appendices A–C are ported to ClickHouse (§3.4.11). One change is `now64(3)` instead of `CURRENT_TIMESTAMP`, to get 0.1 s precision. Every change is disclosed.
+- **DimTrade BatchID:** an updated trade gets the BatchID of its latest update. §4.6.7.2 says the BatchID of creation, but then the audit test 'DimTrade date check' fails (429 trades at SF 10). Details in `docs/tpcdi-cluster-c.md` §5.
 - **Our additions:** step timing, the clock correction of step times, the unfloored throughputs and 3 runs per SF.
 - **Single machine:** the orchestrator, ClickHouse and the Staging Area all run on one machine.
 
@@ -208,6 +209,7 @@ Proposed in this protocol:
 8. **FINAL reads:** `final = 1` in the validation, visibility and audit sessions (section 4.4).
 9. **Step times:** measured with the monotonic clock and divided by the drift factor measured at each run (section 1.1).
 10. **Repetitions:** 3 runs per SF, reported as the median with min and max (section 4.5).
+11. **DimTrade BatchID** (29 Nov): the batch of the latest change, as the audit requires (section 7).
 
 Still to decide: the reference SF and the series (section 2).
 
