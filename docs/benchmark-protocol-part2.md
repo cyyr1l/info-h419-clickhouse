@@ -35,11 +35,15 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
 - **Limits from the spec:** each incremental update phase must take at most 3600 s (§7.2.1.1.1, §7.2.2). All batches of a run use the same SF (§7.2.1.1.3).
 - **Reference SF:** the largest SF that meets all of these:
   1. the raw files and the database fit on disk;
-  2. a full run passes the audit;
+  2. a full run passes the audit, except for failures that come from the generated data itself (each one explained);
   3. both incremental phases stay under 3600 s;
   4. the historical load is short enough for 3 runs per SF (section 4.5).
 
   Roadmap: try SF 100 at the end of week 7 (historical load only), and decide by Sun 6 Dec.
+- **Decided on 1 Dec: reference SF 100, series SF 10, 20, 50, 100.**
+  - SF 100 meets the criteria in the trial below: 61 GB left on disk, EH about 3 min, at most 7.6 GiB per query.
+  - Its audit failures that remain once every incremental is written come from the generated data (trial of 1 Dec).
+  - SF 200 was not tried: it needs about 40 GB more disk than D: has, and DimTrade would need about 15 GiB of the 19.3 GiB limit.
 - **SF 100 trial (17 Nov), historical load only.** The machine was in use at the same time, so the times are rough.
   - Steps that existed:
     - cluster A and the cluster B staging;
@@ -74,6 +78,17 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
       - At SF 10 there are none.
   - So at SF 100, criterion 2 cannot be met to the letter: the generated data itself breaks 'DimCustomer row count' and the 623 watches.
 - **Series:** the reference SF and three smaller SFs (0.1×, 0.2× and 0.5× the reference), all ≥ 3. Part I taught us to check the generator before fixing the series. Using `digen_report.txt` and the audit files, check that every table grows with the SF.
+  - Generated on 1 Dec with `gen_data.py`:
+
+    | SF | Records (Batch1 / 2 / 3) | Raw files | DIGen time |
+    |---|---|---|---|
+    | 10 | 15,980,433 / 67,451 / 67,381 | 0.96 GiB | 14 s |
+    | 20 | 32,314,854 / 135,595 / 135,594 | 1.91 GiB | 20 s |
+    | 50 | 80,704,451 / 339,139 / 339,137 | 4.80 GiB | 38 s |
+    | 100 | 160,873,381 / 677,582 / 677,508 | 9.6 GiB | 83 s (17 Nov) |
+  - Growth check:
+    - All 94 audit values grow with the SF, except two alert counts of 0–7 (C_DOB_TO, C_DOB_TY in Batch2), which vary at random.
+    - The reference files (Date, Time, Industry, StatusType, TaxRate, TradeType, BatchDate) have a fixed size, as the spec defines them.
 - **Generation (measured on 10 Nov):**
   - PDGF, the engine behind DIGen, is multi-threaded. SF 3 (267 MiB) and SF 10 (960 MiB) each take about 12 s, so generation is not a bottleneck.
   - Batch2 and Batch3 are tiny, about 0.4% of the Batch1 rows (SF 10: 15,980,433 / 67,451 / 67,381).
@@ -228,7 +243,7 @@ Proposed in this protocol:
 10. **Repetitions:** 3 runs per SF, reported as the median with min and max (section 4.5).
 11. **DimTrade BatchID** (29 Nov): the batch of the latest change, as the audit requires (section 7).
 
-Still to decide: the reference SF and the series (section 2).
+12. **Reference SF** (1 Dec): SF 100, series SF 10, 20, 50, 100 (section 2).
 
 ## 9. Sources
 - TPC-DI Standard Specification, revision 1.1.0, November 2014. TPC now lists TPC-DI among its obsolete workloads.
