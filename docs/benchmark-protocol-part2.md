@@ -71,7 +71,7 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   - Peak memory per query: DimTrade 7.6 GiB, FactMarketHistory 5.9 GiB, FactWatches 4.1 GiB. WSL used at most 10.3 GB. The database takes 6.3 GiB.
   - Disk on 1 Dec: WSL (`D:\WSL`) and Docker (`D:\Docker`) are both on D:, which has 61 GB free. SF 200 would need about 40 GB more, so it was not tried.
   - Audit: 232/258 OK. 22 failures are the same as at SF 10 (missing incrementals, PR #14's alert counts). 4 more appear only at SF 100:
-    - 'DimCustomer age range alerts', batch 3: 6 alerts are expected in Batch3 (0 at SF 10). They come with the cluster B incremental.
+    - 'DimCustomer age range alerts', batch 3: Batch3's audit expects 6 DOB alerts, but no DOB of the source breaks the rule. DIGen's counter is wrong (see the DOB check below).
     - 'DimCustomer row count', batch 1: 217,898 rows for a minimum of 217,900 (C_NEW + C_INACT + C_UPDCUST).
       - Two customers have two actions on the same day: C_ID 873 has NEW and UPDCUST, C_ID 17988 has UPDCUST and INACT.
       - Daily consolidation (§4.4.1.5, audit test 'DimCustomer consolidation') merges each pair into one version.
@@ -80,7 +80,23 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
       - 11,648 are placed 1 to 110 days before the security's first FINWIRE record.
       - 623 are on 203 symbols that do not appear in FINWIRE at all.
       - At SF 10 there are none.
-  - So at SF 100, criterion 2 cannot be met to the letter: the generated data itself breaks 'DimCustomer row count' and the 623 watches.
+  - So at SF 100, criterion 2 cannot be met to the letter: the generated data itself breaks 'DimCustomer row count', the 623 watches and the DOB counters.
+- **DOB counters of Batch2 and Batch3 (checked 2 Dec).** The audit test 'DimCustomer age range alerts' compares the 'DOB out of range' alerts with C_DOB_TO + C_DOB_TY. The rule (§4.6.4.5) is DOB < Batch Date − 100 years (too old) or DOB > Batch Date (too young).
+  - Source DOBs that break the rule, against DIGen's counters:
+
+    | SF | Batch | Source: too old, too young | Audit: C_DOB_TO, C_DOB_TY |
+    |---|---|---|---|
+    | 10 | 2 | 0, 1 | **1**, 1 |
+    | 10 | 3 | 0, 0 | 0, 0 |
+    | 20 | 2 and 3 | 0, 0 | 0, 0 |
+    | 50 | 2 | 2, 0 | **7**, 0 |
+    | 50 | 3 | 1, 0 | **3**, 0 |
+    | 100 | 2 | 0, 0 | **6**, 0 |
+    | 100 | 3 | 0, 0 | **6**, 0 |
+
+  - In every case, C_DOB_TO is the number of DOBs before some date between 1918-09-04 and 1918-10-13, about 14 months after the spec's limit (1917-07-08 for Batch2, 1917-07-09 for Batch3).
+  - Batch1 (CustomerMgmt.xml) follows the spec's limit: the test passes after the HL at SF 10 and SF 100.
+  - So the test fails whatever the implementation: batch 2 at SF 10, batches 2 and 3 at SF 50 and SF 100. We keep the spec's rule and explain these failures.
 - **Series:** the reference SF and three smaller SFs (0.1×, 0.2× and 0.5× the reference), all ≥ 3. Part I taught us to check the generator before fixing the series. Using `digen_report.txt` and the audit files, check that every table grows with the SF.
   - Generated on 1 Dec with `gen_data.py`:
 
@@ -225,6 +241,9 @@ Charts are generated from these files by scripts only (④).
 - **Commits:** ClickHouse has no multi-statement transactions. While a large INSERT runs, its rows become visible part by part. §4.3.5.2 allows this, as long as the visible rows are complete. A phase is complete when all its statements have returned.
 - **Ported queries:** the queries of Appendices A–C are ported to ClickHouse (§3.4.11). One change is `now64(3)` instead of `CURRENT_TIMESTAMP`, to get 0.1 s precision. Every change is disclosed.
 - **DimTrade BatchID:** an updated trade gets the BatchID of its latest update. §4.6.7.2 says the BatchID of creation, but then the audit test 'DimTrade date check' fails (429 trades at SF 10). Details in `docs/tpcdi-cluster-c.md` §5.
+- **Audit failures caused by the data:** a valid run passes every audit test (§7.2.6.7), but the generated data makes some tests fail whatever the implementation (section 2):
+  - 'DimCustomer age range alerts': DIGen's DOB counters of Batch2 and Batch3 (SF 10, 50 and 100);
+  - 'DimCustomer row count', 'FactWatches row count' and 'FactWatches active watches' at SF 100.
 - **Our additions:** step timing, the clock correction of step times, the unfloored throughputs and 3 runs per SF.
 - **Single machine:** the orchestrator, ClickHouse and the Staging Area all run on one machine.
 

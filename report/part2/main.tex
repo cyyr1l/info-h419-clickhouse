@@ -657,15 +657,21 @@ run:
     of its latest update, not the BatchID of its creation as \S4.6.7.2 says,
     because the audit test `DimTrade date check' requires it
     (Section~\ref{sec:transformations}).
-  \item \textbf{Audit at SF-100.} A run is valid only if every audit test
-    passes (\S7.2.6.7). At SF-100, the generated data itself makes three
-    tests fail, whatever the implementation:
+  \item \textbf{Audit failures caused by the data.} A run is valid only if
+    every audit test passes (\S7.2.6.7). The generated data itself makes
+    some tests fail, whatever the implementation:
     \begin{itemize}
-      \item `DimCustomer row count': two customers have two actions on the
-        same day, and the daily consolidation that the audit also requires
-        merges them;
-      \item `FactWatches row count' and `FactWatches active watches': some
-        watches are on securities that never appear in the FINWIRE files.
+      \item `DimCustomer age range alerts', in the incremental batches at
+        SF-10, SF-50 and SF-100: DIGen's counter of too-old customers counts
+        birth dates up to about 14~months after the limit of \S4.6.4.5
+        (Batch Date minus 100~years), so it is higher than the number of
+        birth dates that break the rule;
+      \item `DimCustomer row count' at SF-100: two customers have two
+        actions on the same day, and the daily consolidation that the audit
+        also requires merges them;
+      \item `FactWatches row count' and `FactWatches active watches' at
+        SF-100: some watches are on securities that never appear in the
+        FINWIRE files.
     \end{itemize}
     Section~\ref{sec:validation} reports the audit results.
   \item \textbf{Single machine.} The orchestrator, ClickHouse and the
