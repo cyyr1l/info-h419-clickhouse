@@ -67,11 +67,11 @@ def run(ch):
             C_PHONE_3_C_CTRY_CODE='32',C_PHONE_3_C_LOCAL='33')
         action('UPDACCT',1,2,'09:00:00',CA_ID='100',CA_NAME='',CA_TAX_ST='1')
         action('ADDACCT',1,2,'09:30:00',CA_ID='101',CA_B_ID='11',CA_NAME='Second',CA_TAX_ST='2')
-        action('UPDCUST',1,2,C_L_NAME='Final',C_PHONE_1_C_AREA_CODE='3')
+        action('UPDCUST',1,2,C_L_NAME='Final',C_PHONE_1_C_AREA_CODE='3',C_TIER='9')
         # Same timestamp, last file position wins. Empty clears while other fields carry forward.
-        action('UPDCUST',1,2,C_PRIM_EMAIL='',C_PHONE_1_C_AREA_CODE='')
-        action('UPDCUST',2,2,C_CTRY='')
-        new(3,3,300,'Three',C_DOB='1915-01-10',C_GNDR='',C_TIER='2')
+        action('UPDCUST',1,2,C_PRIM_EMAIL='',C_PHONE_1_C_AREA_CODE='',C_TIER='')
+        action('UPDCUST',2,2,C_CTRY='',C_GNDR='',C_DOB='1800-01-01')
+        new(3,3,300,'Three',C_DOB='1915-01-10',C_GNDR=None,C_TIER=None)
         action('CLOSEACCT',1,3,CA_ID='100')
         action('INACT',1,4)
         action('UPDACCT',2,5,CA_ID='200',CA_NAME='Changed',CA_TAX_ST='')
@@ -110,7 +110,7 @@ def run(ch):
             {'CustomerID':'1','EffectiveDate':'2015-01-04','EndDate':'9999-12-31','LastName':'Final','Email1':None,'Phone1':'1234x','Country':None,'Gender':'F','AgencyID':'P1'},
             {'CustomerID':'2','EffectiveDate':'2015-01-01','EndDate':'2015-01-02','LastName':'Two','Email1':None,'Phone1':'55','Country':None,'Gender':'U','AgencyID':None},
             {'CustomerID':'2','EffectiveDate':'2015-01-02','EndDate':'9999-12-31','LastName':'Two','Email1':None,'Phone1':'55','Country':None,'Gender':'U','AgencyID':'P2'},
-            {'CustomerID':'3','EffectiveDate':'2015-01-03','EndDate':'9999-12-31','LastName':'Three','Email1':None,'Phone1':None,'Country':None,'Gender':None,'AgencyID':'P3'},
+            {'CustomerID':'3','EffectiveDate':'2015-01-03','EndDate':'9999-12-31','LastName':'Three','Email1':None,'Phone1':None,'Country':None,'Gender':'U','AgencyID':'P3'},
         ])
         exactly("SELECT Phone2,Phone3,NationalTaxRate,LocalTaxRate FROM DimCustomer WHERE CustomerID=2 AND IsCurrent",[
             {'Phone2':'(9) 77','Phone3':'33','NationalTaxRate':0.1,'LocalTaxRate':0.2}])
@@ -135,11 +135,24 @@ def run(ch):
         ])
         exactly('SELECT MessageText,MessageData FROM DImessages WHERE MessageType=\'Alert\' ORDER BY MessageText,MessageData',[
             {'MessageText':'DOB out of range','MessageData':'C_ID = 2, C_DOB = 2110-01-01'},
-            {'MessageText':'DOB out of range','MessageData':'C_ID = 2, C_DOB = 2110-01-01'},
             {'MessageText':'Invalid customer tier','MessageData':'C_ID = 2, C_TIER = 4'},
-            {'MessageText':'Invalid customer tier','MessageData':'C_ID = 2, C_TIER = 4'},
+            {'MessageText':'Invalid customer tier','MessageData':'C_ID = 3, C_TIER = NULL'},
         ])
         exactly("SELECT MessageData FROM DImessages WHERE MessageSource='Prospect' AND MessageType='Status' AND MessageText='Inserted rows'",[{'MessageData':'4'}])
+        # Invalid/empty UPDCUST tiers remain in history but create no NEW-action alerts.
+        exactly("SELECT Tier FROM DimCustomer WHERE CustomerID=1 AND EffectiveDate>=toDate32('2015-01-02') ORDER BY EffectiveDate",
+                [{'Tier':None},{'Tier':None}])
+        exactly("SELECT count() AS n FROM DimCustomer WHERE isNull(Gender)",[{'n':0}])
+        # Prove the domain check catches NULL, rather than passing UNKNOWN in SQL.
+        ch.query("ALTER TABLE DimCustomer UPDATE Gender=NULL WHERE CustomerID=3 SETTINGS mutations_sync=1",db)
+        try:
+            loader.validate(ch,db)
+        except RuntimeError as exc:
+            assert 'customer gender domain' in str(exc)
+        else:
+            raise AssertionError('NULL gender must fail validation')
+        ch.query("ALTER TABLE DimCustomer UPDATE Gender='U' WHERE CustomerID=3 SETTINGS mutations_sync=1",db)
+        print('PASS NEW-only alerts, missing tier, NULL/empty gender -> U, NULL-gender rejection',flush=True)
         # Empty matches in joins must remain NULL, not default empty strings or zeroes.
         columns=[r['name'] for r in rows('DESCRIBE TABLE _b_prospect')]
         selected=','.join("'P5'" if c=='AgencyID' else 'p.'+c for c in columns)

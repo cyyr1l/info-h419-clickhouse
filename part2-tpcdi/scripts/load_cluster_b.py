@@ -127,7 +127,7 @@ def validate(ch, db):
       'WHERE a.EffectiveDate < b.EffectiveDate OR a.EndDate > b.EndDate')
     q('inactive customer accounts are inactive', "SELECT count() FROM DimAccount a INNER JOIN DimCustomer c "
       "ON a.SK_CustomerID=c.SK_CustomerID WHERE c.Status='Inactive' AND a.Status!='Inactive'")
-    q('customer gender domain', "SELECT count() FROM DimCustomer WHERE Gender NOT IN ('M','F','U')")
+    q('customer gender domain', "SELECT count() FROM DimCustomer WHERE ifNull(Gender, '') NOT IN ('M','F','U')")
     q('historical customer versions have no current demographics', 'SELECT count() FROM DimCustomer WHERE '
       'NOT IsCurrent AND (AgencyID IS NOT NULL OR CreditRating IS NOT NULL OR NetWorth IS NOT NULL OR MarketingNameplate IS NOT NULL)')
     q('Prospect count matches staging', 'SELECT abs((SELECT count() FROM Prospect) - (SELECT count() FROM stg_Prospect))')

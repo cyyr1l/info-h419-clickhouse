@@ -78,7 +78,7 @@ separate child staging table before using this SQL.
 | --- | --- |
 | DimCustomer.CustomerID | C_ID, converted to UInt64 |
 | TaxID, names, DOB, Tier, address, emails | Corresponding C_* fields, carried forward field by field across customer actions |
-| Gender | Uppercase nonempty values, M/F retained and other nonempty values mapped to U, explicit empty remains NULL |
+| Gender | Uppercase M/F retained, all other values including missing or explicitly empty mapped to U |
 | Phone1–3 | Accumulate each phone component independently, then build +country (area) local, (area) local or local and append extension verbatim |
 | NationalTaxRateDesc / NationalTaxRate | C_NAT_TX_ID joined to TaxRate.TX_ID, taking TX_NAME / TX_RATE |
 | LocalTaxRateDesc / LocalTaxRate | C_LCL_TX_ID joined to TaxRate.TX_ID, taking TX_NAME / TX_RATE |
@@ -118,11 +118,19 @@ historical-enrichment rationale in 4.5.4.3. No contemporary Prospect information
 is applied retroactively to older versions. Required source fields and numeric
 conversion errors are rejected instead of silently replaced by defaults.
 
-The customer alerts are evaluated for consolidated daily versions, including
-inherited Tier and DOB. Alert type is `Alert`; texts and MessageData prefixes are
-exactly `Invalid customer tier` / `C_ID = ..., C_TIER = ...` and
-`DOB out of range` / `C_ID = ..., C_DOB = ...`. DOB is compared with BatchDate
-and BatchDate minus 100 calendar years. Invalid business values are retained.
+The Batch 1 customer alerts are evaluated once per NEW action in
+stg_CustomerMgmt, using the original C_TIER and C_DOB. They are not repeated
+for daily customer versions, inherited errors, INACT or UPDCUST actions.
+A missing or invalid NEW tier creates one alert. Alert type is `Alert`; texts
+and MessageData prefixes are exactly `Invalid customer tier` /
+`C_ID = ..., C_TIER = ...` and `DOB out of range` / `C_ID = ..., C_DOB = ...`.
+DOB is compared with BatchDate and BatchDate minus 100 calendar years.
+Invalid business values are retained in customer history.
+
+PR #14 review targets on SF 10 (BatchDate 2017-07-07): 792 tier alerts,
+35 DOB alerts, and zero NULL genders. These results were verified on ClickHouse 26.8.24.9 on 1 December 2026.
+The corrected synthetic integration tests also passed on that version.
+The gender check uses ifNull(Gender, '') so NULL cannot silently escape it.
 
 ## Validation and limitations
 

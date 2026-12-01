@@ -3,7 +3,7 @@
 INSERT INTO DimCustomer (SK_CustomerID, CustomerID, TaxID, Status, LastName, FirstName, MiddleInitial, Gender, Tier, DOB, AddressLine1, AddressLine2, PostalCode, City, StateProv, Country, Phone1, Phone2, Phone3, Email1, Email2, NationalTaxRateDesc, NationalTaxRate, LocalTaxRateDesc, LocalTaxRate, AgencyID, CreditRating, NetWorth, MarketingNameplate, IsCurrent, BatchID, EffectiveDate, EndDate)
 SELECT row_number() OVER (ORDER BY c.CustomerID, c.EffectiveDate), c.CustomerID,
     c.C_TAX_ID, c.Status, c.C_L_NAME AS LastName, c.C_F_NAME AS FirstName, c.C_M_NAME,
-    if(isNull(c.C_GNDR), NULL, if(upper(c.C_GNDR) IN ('M','F'), upper(c.C_GNDR), 'U')),
+    if(upper(ifNull(c.C_GNDR, '')) IN ('M','F'), upper(ifNull(c.C_GNDR, '')), 'U'),
     accurateCast(c.C_TIER, 'Nullable(UInt8)'), toDate32(c.C_DOB),
     c.C_ADLINE1 AS AddressLine1, c.C_ADLINE2 AS AddressLine2, c.C_ZIPCODE AS PostalCode,
     c.C_CITY, c.C_STATE_PROV, c.C_CTRY,
