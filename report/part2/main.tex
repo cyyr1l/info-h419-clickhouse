@@ -360,25 +360,219 @@ each of the three batches, at SF-3 and SF-10.
 \label{sec:methodology}
 % Writer: Bao Anh (role 2). Source: docs/benchmark-protocol-part2.md~\cite{r3}.
 
+This section summarises our benchmark protocol~\cite{r3}. Our results are
+derived from TPC-DI. They are not TPC-DI results, because our runs do not
+meet every requirement of the specification
+(Section~\ref{sec:deviations}).
+
 \subsection{System Under Test}
-\todo{machine, versions, clock correction}
-% Same machine and conditions as in Part I. Every clock of the WSL2 VM
-% runs about 8% fast (all four clocksources tried); official phase times
-% come from ClickHouse timestamps, step times are corrected by the drift
-% factor measured at each run.
+We use the same machine and software as in Part~I, except Windows, which
+has been updated since (Table~\ref{tab:sut}).
+
+\begin{table}[H]
+\centering
+\small
+\caption{System under test.}
+\label{tab:sut}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.2cm} L}
+\toprule
+\textbf{Component} & \textbf{Configuration} \\
+\midrule
+Machine & Desktop PC: Intel Core i5-12600KF (6 performance and 4 efficiency cores, 16 threads), 32\,GB of RAM, Kingston NV2 1\,TB NVMe SSD, Windows~11 Pro 26H2 (25H2 in Part~I). \\
+Virtual machine & WSL2 (WSL 2.6.1, Ubuntu 24.04.4) with 24\,GB of RAM and 16 logical CPUs. \\
+Database & ClickHouse 26.8.24.9 (pinned) in Docker Desktop 4.56.0, with a memory limit of about 19\,GiB. \\
+DI application & Our orchestrator in Python 3.12 (standard library only) and one SQL file per target table, run by ClickHouse (Section~\ref{sec:architecture}). \\
+Data generator & DIGen 1.1.0 with PDGF, on Java~8 in Docker. Its version matches the version of the specification (\S6.2.3). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+During a measured run, only the ClickHouse container runs. The machine is
+on AC power in the ``Best performance'' power mode, other applications are
+closed, and Windows Update is paused. These rules matter because
+ClickHouse lowers its memory limit when the host has little free memory.
+
+\textbf{Clock.} In Part~I, every clock of the WSL2 virtual machine ran
+about 8\% fast against the Windows clock, and this could not be fixed
+from inside the virtual machine. We therefore take two kinds of times
+from two different clocks:
+\begin{itemize}
+  \item The official phase times come from ClickHouse timestamps
+    (\code{now64(3)}), which read the realtime clock. Hyper-V keeps this
+    clock in step with Windows.
+  \item Our step durations come from Python's monotonic clock
+    (\code{time.perf\_counter}), which never jumps but may drift. Each run
+    measures the drift factor against the Windows clock for 60\,s before
+    and after the run, and divides the step durations by the mean of the
+    two factors.
+\end{itemize}
+On 1~December, after Windows had been updated to 26H2, the factor measured
+over 60\,s was 0.998: the drift of Part~I had disappeared. Each run still measures and applies the
+factor, in case the drift comes back.
 
 \subsection{Scale Factors}
-\todo{reference SF and series}
-% Reference SF and series; size and generation time of each SF.
+\label{sec:sf}
+The reference SF is the largest SF that meets four conditions:
+\begin{enumerate}
+  \item the raw files and the database fit on disk;
+  \item a full run passes the audit, except for failures that come from the
+    generated data itself;
+  \item both incremental phases stay under the 3600\,s limit of the
+    specification (\S7.2.1.1.1);
+  \item the Historical Load is short enough for three runs per SF.
+\end{enumerate}
+
+A full trial run at SF-100 met these conditions:
+\begin{itemize}
+  \item its Historical Load took about 3~minutes;
+  \item no query used more than 7.6\,GiB of memory;
+  \item the database took 6.3\,GiB.
+\end{itemize}
+
+SF-200 was not possible on this machine, for two reasons:
+\begin{itemize}
+  \item it needs about 40\,GB more disk than the 61\,GB left on the drive
+    that holds WSL2 and Docker;
+  \item \code{DimTrade} alone would need about 15\,GiB of the 19\,GiB
+    memory limit.
+\end{itemize}
+
+The reference SF is therefore SF-100. The series adds 0.1, 0.2 and
+0.5 times the reference: SF-10, SF-20, SF-50 and SF-100
+(Table~\ref{tab:sf}).
+
+\begin{table}[H]
+\centering
+\small
+\caption{Scale factors: rows of each batch (from DIGen's report), size of
+the raw files and generation time.}
+\label{tab:sf}
+\begin{tabular}{rrrrrr}
+\toprule
+\textbf{SF} & \textbf{Batch1} & \textbf{Batch2} & \textbf{Batch3} & \textbf{Raw files} & \textbf{Generation} \\
+\midrule
+10  &  15{,}980{,}433 &  67{,}451 &  67{,}381 & 0.96\,GiB & 14\,s \\
+20  &  32{,}314{,}854 & 135{,}595 & 135{,}594 & 1.91\,GiB & 20\,s \\
+50  &  80{,}704{,}451 & 339{,}139 & 339{,}137 & 4.80\,GiB & 38\,s \\
+100 & 160{,}873{,}381 & 677{,}582 & 677{,}508 & 9.6\,GiB  & 83\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Batch2 and Batch3 each hold about 0.4\% of the rows of Batch1. Part~I
+taught us to check the generator before fixing a series, so we checked
+that DIGen scales every table:
+\begin{itemize}
+  \item the 94 values of its audit files grow with the SF, apart from two
+    alert counts below 10;
+  \item only the reference files (dates, times, status and trade types,
+    industries, tax rates) keep a fixed size, as the specification
+    defines them.
+\end{itemize}
+Generation is not timed (\S1.2.2.1.1). PDGF is multi-threaded, so it
+takes less than a minute and a half even at SF-100.
 
 \subsection{Benchmark Run}
-\todo{phases and clean start}
-% The phases in order, the clean start before each run, what is timed.
+One command, \code{run\_pipeline.py --sf N}, performs a whole Benchmark
+Run without manual intervention (\S7.2.2.2). The phases follow each other
+(Table~\ref{tab:phases}).
+
+\begin{table}[H]
+\centering
+\small
+\caption{Phases of a Benchmark Run. PCR: phase completion record.}
+\label{tab:phases}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.3cm} c >{\raggedright\arraybackslash}p{3.2cm} >{\raggedright\arraybackslash}p{2.2cm} L}
+\toprule
+\textbf{Phase} & \textbf{BatchID} & \textbf{Reads} & \textbf{Timed} & \textbf{Ends with} \\
+\midrule
+Initialization             & 0 & no source file (\S7.2.3.4) & no & batch validation, PCR $\rightarrow$ $\mathit{CT}_0$ \\
+Historical Load (HL)       & 1 & \path{Batch1/} & $E_H$ & batch validation, PCR $\rightarrow$ $\mathit{CT}_1$ \\
+Incremental Update 1 (IU1) & 2 & \path{Batch2/} & $E_{I1} \le 3600$\,s & batch validation, PCR $\rightarrow$ $\mathit{CT}_2$ \\
+Incremental Update 2 (IU2) & 3 & \path{Batch3/} & $E_{I2} \le 3600$\,s & batch validation, PCR $\rightarrow$ $\mathit{CT}_3$ \\
+Automated Audit            & -- & the audit files & no & audit query \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Clean start.} No table, data structure or cache may be
+    left from an earlier run (\S7.1). Before Initialization, the
+    orchestrator does what Part~I's harness did:
+    \begin{itemize}
+      \item it drops the database;
+      \item it restarts the ClickHouse container;
+      \item it drops the page cache of the virtual machine.
+    \end{itemize}
+    Every run is therefore a cold run.
+  \item \textbf{Initialization} creates all the staging and data warehouse
+    tables, and reads no source file. The audit requires every table to be
+    empty at BatchID~0, so even the reference tables are loaded in the
+    Historical Load.
+  \item \textbf{Everything that reads the source files is timed}: loading
+    them into staging tables, converting \path{CustomerMgmt.xml} and
+    splitting the FINWIRE records.
+  \item \textbf{Order.} Within a phase, the steps follow the data
+    dependencies (\S4.3.3): cluster~A first, then cluster~B, then
+    clusters~C and~D. For example, \code{DimAccount} comes before
+    \code{DimTrade}, and \code{DimTrade} before \code{FactHoldings}.
+  \item \textbf{Data visibility.} From the start of IU1 to the end of IU2,
+    a separate thread runs the data visibility queries in its own ClickHouse
+    session (\S7.3): query~1 once, then query~2 right after it and again
+    every 60\,s. These queries slow the incremental phases down, as the
+    specification intends.
+  \item \textbf{Automated Audit} (\S7.2.6), not timed:
+    \begin{enumerate}
+      \item the audit files are loaded into the \code{Audit} table;
+      \item data visibility query~1 runs one last time;
+      \item the audit query of Appendix~A runs
+        (Section~\ref{sec:validation}).
+    \end{enumerate}
+\end{itemize}
 
 \subsection{Timing}
-\todo{phase completion records and step timing}
-% Phase completion records in DImessages, millisecond timestamps, step
-% timing by the orchestrator.
+\label{sec:timing}
+\textbf{Phase times.} The batch validation query (Appendix~B) ends every
+phase by writing a phase completion record (PCR) into \code{DImessages}.
+Its \code{MessageDateAndTime} is the completion time $\mathit{CT}$ of the
+phase (\S7.5). The validation query and its PCR are part of the phase they
+end (\S7.4.2). Two changes make these timestamps usable in ClickHouse:
+\begin{itemize}
+  \item \code{CURRENT\_TIMESTAMP} returns a \code{DateTime}, which only has
+    a resolution of one second. We therefore store the message time as a
+    \code{DateTime64(3)} and write it with \code{now64(3)}. The phase times
+    are reported to 0.1\,s, rounded up (\S7.1.1).
+  \item Appendix~B takes the BatchID of the phase from \code{max(BatchID)}
+    in \code{DImessages}. A phase that has not logged any message yet would
+    get the BatchID of the previous phase. The orchestrator therefore writes
+    a `Status' message with the new BatchID at the start of every phase.
+\end{itemize}
+
+\textbf{Step times (our addition).} The specification only times phases.
+To see which steps dominate, the orchestrator also times every step with
+our timing module.
+\begin{itemize}
+  \item \textbf{Steps:} each \code{INSERT} of a SQL file, the XML
+    conversion and the batch validation.
+  \item \textbf{Statistics:} every query of a step carries the step's
+    \code{query\_id}. ClickHouse's \code{system.query\_log} then gives the
+    rows and bytes that the step read and wrote, and its peak memory.
+  \item \textbf{Check:} the step times plus the gaps between them must add
+    up to the phase time, within 1\% or 1\,s. The summary of the run
+    records the result of this check.
+\end{itemize}
+
+\textbf{Output files.} Each run writes its results to
+\path{part2-tpcdi/results/sf<SF>/<run>/}:
+\begin{itemize}
+  \item the step times (\path{steps.csv});
+  \item the phase times, the throughputs and the metric
+    (\path{summary.json});
+  \item the whole \code{DImessages} table, and the result of the audit;
+  \item a copy of DIGen's report;
+  \item the environment: versions, memory limit, running containers, drift
+    factors and git commit.
+\end{itemize}
 
 \subsection{Metric}
 \label{sec:metric}
@@ -396,17 +590,89 @@ the row counts of the three batches reported by DIGen, the metric is (\S7.6.1)
   T_{Ik} = \frac{R_{Ik}}{\max(E_{Ik},\, 1800)} .
 \]
 
-\todo{effect of the 1800 s floor}
-% At our SFs the incremental phases are far below 1800 s, so the metric
-% mostly follows the SF; we also report the unfloored throughputs.
+\textbf{Effect of the 1800\,s floor.} An incremental phase shorter than
+30~minutes counts as 1800\,s. Batch2 and Batch3 hold about 0.4\% of the
+rows of Batch1, and our incremental phases take a few seconds, so the
+floor applies to both of them at every SF. With $R_I = \min(R_{I1},
+R_{I2})$, the metric then reduces to $\sqrt{T_H \cdot R_I / 1800}$:
+\begin{itemize}
+  \item it grows with the SF and with the throughput of the Historical
+    Load;
+  \item it does not depend on the speed of the incremental updates.
+\end{itemize}
+We therefore also report the phase times themselves and the unfloored
+incremental throughputs $R_{Ik}/E_{Ik}$, labelled as our own. There is no
+price/performance metric (\S7.6.2), because we have no pricing.
 
 \subsection{Repetitions and Controls}
-\todo{three runs per SF}
-% Three runs per SF, median with min and max; no warm runs (\S7.1).
+\textbf{Repetitions.} The specification runs the benchmark once. We run
+each SF three times, each time as a full Benchmark Run from a clean start.
+We report:
+\begin{itemize}
+  \item the median of $E_H$, $E_{I1}$, $E_{I2}$ and TPC\_DI\_RPS, with
+    their minimum and maximum;
+  \item the median time of each step.
+\end{itemize}
+There are no warm runs, because \S7.1 forbids caches left from an earlier
+run.
+
+\textbf{Controls.} The DI application is the same for every SF and every
+run:
+\begin{itemize}
+  \item \textbf{Settings.} The orchestrator sends the same settings with
+    every query. The query cache and the query condition cache are off, as
+    in Part~I.
+  \item \textbf{Settings inside the SQL files} belong to the DI application
+    and are disclosed with it. For example, the \code{FactMarketHistory}
+    load sets \code{query\_plan\_join\_swap\_table = false}. Otherwise the
+    optimizer builds its hash tables from the 54~million daily market rows
+    at SF-100, and the query takes about six times longer.
+  \item \textbf{No timeout.} There is no per-query timeout. An incremental
+    phase over 3600\,s would make the run invalid.
+  \item \textbf{Failures.} A failed step stops the run, because its phase
+    can no longer complete (\S4.3.5.1). Any change to the DI application
+    means re-running every SF.
+  \item \textbf{Development options.} The orchestrator can skip the cold
+    reset or run the audit after every batch. A measured run never uses
+    these options.
+\end{itemize}
 
 \subsection{Deviations from the Specification}
-\todo{list of deviations}
-% From the protocol, section 7.
+\label{sec:deviations}
+\begin{itemize}
+  \item \textbf{DI system.} We use our own Python and SQL, not a
+    commercially available data integration product (\S4.2.1).
+  \item \textbf{Durability, ACID and formal requirements.} We run no
+    durability tests and demonstrate no ACID compliance, which would place
+    a result in the OPEN class (\S3.4.10.3). There is no pricing, no full
+    disclosure report and no independent audit (Clauses~9--11).
+  \item \textbf{Commits.} ClickHouse has no multi-statement transactions:
+    while a large \code{INSERT} runs, its rows become visible part by part.
+    \S4.3.5.2 allows this, as long as the visible rows are complete. A phase
+    is complete when all its statements have returned.
+  \item \textbf{Ported queries.} The audit, batch validation and data
+    visibility queries (Appendices~A--C) are ported to ClickHouse
+    (\S3.4.11). Appendix~\ref{app:sql} lists every change.
+  \item \textbf{\code{DimTrade.BatchID}.} An updated trade gets the BatchID
+    of its latest update, not the BatchID of its creation as \S4.6.7.2 says,
+    because the audit test `DimTrade date check' requires it
+    (Section~\ref{sec:transformations}).
+  \item \textbf{Audit at SF-100.} A run is valid only if every audit test
+    passes (\S7.2.6.7). At SF-100, the generated data itself makes three
+    tests fail, whatever the implementation:
+    \begin{itemize}
+      \item `DimCustomer row count': two customers have two actions on the
+        same day, and the daily consolidation that the audit also requires
+        merges them;
+      \item `FactWatches row count' and `FactWatches active watches': some
+        watches are on securities that never appear in the FINWIRE files.
+    \end{itemize}
+    Section~\ref{sec:validation} reports the audit results.
+  \item \textbf{Single machine.} The orchestrator, ClickHouse and the
+    Staging Area run on the same machine.
+  \item \textbf{Our additions.} Step timing, the clock correction of the
+    step times, the unfloored throughputs and three runs per SF.
+\end{itemize}
 
 % =====================================================================
 \section{Results}

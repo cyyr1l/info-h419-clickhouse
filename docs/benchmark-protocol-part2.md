@@ -27,6 +27,10 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   - The official phase times (section 4.1) come from ClickHouse timestamps (`now64()`, which reads the realtime clock). So they follow Windows time, up to the size of one step.
   - Our step durations (section 4.2) use `time.perf_counter()`, which is monotonic and never steps, divided by the drift factor. The run script measures this factor against the Windows clock before and after every run (60 s each) and stores both values in `environment.json`.
   - ClickHouse's `query_duration_ms` is monotonic as well. Divide it by the same factor before comparing it with wall times.
+- **1 Dec: the drift has gone.** Windows had updated itself to 11 Pro 26H2 (build 26300.9974; Part I ran on 25H2, build 26200), last restarted on 29 Nov.
+  - The factor measured over 60 s was 0.9985. The 10 s measurements of the day's pipeline runs gave 0.997 to 1.001.
+  - We do not know whether the update fixed it. The runs keep measuring and applying the factor, so nothing changes in the method.
+  - ClickHouse's memory limit is dynamic (`memory_worker_dynamic_hard_limit = 1`): 18.9 GiB on 1 Dec, 19.3 GiB on 24 Oct.
 
 ## 2. Scale factors
 - **DIGen:** `java -jar DIGen.jar -sf <SF> -o data/tpcdi/sf<SF>`, with SF ≥ 3. It writes `Batch1/`, `Batch2/`, `Batch3/` and `digen_report.txt`.
@@ -242,7 +246,6 @@ Proposed in this protocol:
 9. **Step times:** measured with the monotonic clock and divided by the drift factor measured at each run (section 1.1).
 10. **Repetitions:** 3 runs per SF, reported as the median with min and max (section 4.5).
 11. **DimTrade BatchID** (29 Nov): the batch of the latest change, as the audit requires (section 7).
-
 12. **Reference SF** (1 Dec): SF 100, series SF 10, 20, 50, 100 (section 2).
 
 ## 9. Sources
