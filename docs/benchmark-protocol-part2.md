@@ -56,6 +56,23 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   - Rule: when a query joins a large CTE with small dimensions, check `JoinBuildTableRowCount` in `system.query_log`. If the large side was built, set `query_plan_join_swap_table = false`.
   - So SF 100 fits on disk, in memory and in time. Still to check: clusters B and D in full, and the incremental phases.
   - DimTrade's memory grows with the SF (0.9 GiB at SF 10). At SF 200 it would take about 15 GiB, so it is the next limit.
+- **SF 100 full-pipeline trial (1 Dec).**
+  - Setup: Cyril's orchestrator (PR #16) with PR #14 merged locally, `--no-cold-reset`, FactWatches added after FactMarketHistory. The machine was in use; the other containers were stopped.
+  - Init → HL → IU1 → IU2 ran without a failed step: EH 180.8 s, EI1 3.9 s, EI2 2.6 s, about 4 min in all. The incremental updates of clusters B and D are not written yet.
+  - Slowest HL steps: FactMarketHistory 42 s plus its staging 36 s, DimTrade 22 s, FactWatches 16 s plus its staging 18 s, CustomerMgmt.xml (Python) 15 s.
+  - Peak memory per query: DimTrade 7.6 GiB, FactMarketHistory 5.9 GiB, FactWatches 4.1 GiB. WSL used at most 10.3 GB. The database takes 6.3 GiB.
+  - Disk on 1 Dec: WSL (`D:\WSL`) and Docker (`D:\Docker`) are both on D:, which has 61 GB free. SF 200 would need about 40 GB more, so it was not tried.
+  - Audit: 232/258 OK. 22 failures are the same as at SF 10 (missing incrementals, PR #14's alert counts). 4 more appear only at SF 100:
+    - 'DimCustomer age range alerts', batch 3: 6 alerts are expected in Batch3 (0 at SF 10). They come with the cluster B incremental.
+    - 'DimCustomer row count', batch 1: 217,898 rows for a minimum of 217,900 (C_NEW + C_INACT + C_UPDCUST).
+      - Two customers have two actions on the same day: C_ID 873 has NEW and UPDCUST, C_ID 17988 has UPDCUST and INACT.
+      - Daily consolidation (§4.4.1.5, audit test 'DimCustomer consolidation') merges each pair into one version.
+      - So on this data these two audit tests cannot both pass.
+    - 'FactWatches row count' and 'FactWatches active watches', batch 1: 12,271 of the 24,014,048 watches find no DimSecurity version valid on their placed date, so they are dropped.
+      - 11,648 are placed 1 to 110 days before the security's first FINWIRE record.
+      - 623 are on 203 symbols that do not appear in FINWIRE at all.
+      - At SF 10 there are none.
+  - So at SF 100, criterion 2 cannot be met to the letter: the generated data itself breaks 'DimCustomer row count' and the 623 watches.
 - **Series:** the reference SF and three smaller SFs (0.1×, 0.2× and 0.5× the reference), all ≥ 3. Part I taught us to check the generator before fixing the series. Using `digen_report.txt` and the audit files, check that every table grows with the SF.
 - **Generation (measured on 10 Nov):**
   - PDGF, the engine behind DIGen, is multi-threaded. SF 3 (267 MiB) and SF 10 (960 MiB) each take about 12 s, so generation is not a bottleneck.
