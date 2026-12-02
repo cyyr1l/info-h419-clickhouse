@@ -102,12 +102,14 @@ IU_STEPS = [
     ("sql", "etl/dimtrade_incremental.sql"),            # needs the DimAccount update of the batch
     ("sql", "etl/factcashbalances_incremental.sql"),
     ("sql", "etl/factholdings_incremental.sql"),
+    ("sql", "etl/factmarkethistory_incremental.sql"),   # D (role 4)
+    ("sql", "etl/factwatches_incremental.sql"),
 ]
 # Steps whose SQL file does not exist yet, by owner. Move them into the lists above (at the
 # place given here) when the file is merged.
 PENDING = {
     "HL": [],
-    "IU": ["FactMarketHistory, FactWatches updates (role 4, at the end)"],
+    "IU": [],
 }
 
 VALIDATION = "scripts/audit/validation.sql"
