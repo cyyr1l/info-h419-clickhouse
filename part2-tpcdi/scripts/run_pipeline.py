@@ -36,6 +36,7 @@ Standard library only.
 
 import argparse
 import csv
+import http.client
 import json
 import re
 import subprocess
@@ -229,7 +230,8 @@ def cold_reset(ch, wait_s=180):
         try:
             if ch.query("SELECT 1", database=False) == "1":
                 return
-        except (Exception, SystemExit):         # refused, reset or closed while ClickHouse starts
+        except (RuntimeError, SystemExit, OSError, http.client.HTTPException):
+            # while ClickHouse starts, Docker's port proxy accepts the connection and resets it
             pass
         time.sleep(1)
     raise RuntimeError(f"{CONTAINER} did not answer after {wait_s} s")
@@ -296,7 +298,8 @@ class Pipeline:
 
     def sql_file(self, phase, batch, relpath):
         for target, statements in file_steps(PART2 / relpath):
-            self.step(phase, batch, f"{Path(relpath).name}: {target}", target, statements,
+            name = f"{Path(relpath).name}: {target}" if target else Path(relpath).name
+            self.step(phase, batch, name, target, statements,
                       params=self.params(batch))
 
     def status(self, phase, batch):
