@@ -14,38 +14,27 @@ SETTINGS format_csv_delimiter = '|';
 -- 2. New watches: the (customer, symbol) pairs with an ACTV in this batch. Same rules as the Historical
 -- Load, including a CNCL of the same pair later in the batch.
 INSERT INTO FactWatches
-WITH
-    w AS (
-        SELECT
-            W_C_ID,
-            W_S_SYMB,
-            toDate32(minIf(W_DTS, W_ACTION = 'ACTV'))                                               AS placed,
-            if(countIf(W_ACTION = 'CNCL') > 0, toDate32(maxIf(W_DTS, W_ACTION = 'CNCL')), NULL)     AS removed
-        FROM stg_WatchHistory
-        GROUP BY W_C_ID, W_S_SYMB
-        HAVING countIf(W_ACTION = 'ACTV') > 0
-    ),
-    cust_first AS (SELECT CustomerID, min(EffectiveDate) AS FirstDate FROM DimCustomer GROUP BY CustomerID),
-    sec_first  AS (SELECT Symbol,     min(EffectiveDate) AS FirstDate FROM DimSecurity GROUP BY Symbol),
-    wk AS (
-        SELECT w.*,
-               greatest(w.placed, cf.FirstDate) AS cust_date,
-               greatest(w.placed, sf.FirstDate) AS sec_date
-        FROM w
-        INNER JOIN cust_first AS cf ON cf.CustomerID = w.W_C_ID
-        INNER JOIN sec_first  AS sf ON sf.Symbol     = w.W_S_SYMB
-    )
+WITH w AS (
+    SELECT
+        W_C_ID,
+        W_S_SYMB,
+        toDate32(minIf(W_DTS, W_ACTION = 'ACTV'))                                               AS placed,
+        if(countIf(W_ACTION = 'CNCL') > 0, toDate32(maxIf(W_DTS, W_ACTION = 'CNCL')), NULL)     AS removed
+    FROM stg_WatchHistory
+    GROUP BY W_C_ID, W_S_SYMB
+    HAVING countIf(W_ACTION = 'ACTV') > 0
+)
 SELECT
     c.SK_CustomerID,
     s.SK_SecurityID,
     dp.SK_DateID       AS SK_DateID_DatePlaced,
     dr.SK_DateID       AS SK_DateID_DateRemoved,
     {batch:UInt32}     AS BatchID
-FROM wk
-INNER JOIN DimCustomer AS c ON c.CustomerID = wk.W_C_ID   AND c.EffectiveDate <= wk.cust_date AND wk.cust_date < c.EndDate
-INNER JOIN DimSecurity AS s ON s.Symbol     = wk.W_S_SYMB AND s.EffectiveDate <= wk.sec_date  AND wk.sec_date  < s.EndDate
-INNER JOIN DimDate     AS dp ON dp.DateValue = wk.placed
-LEFT JOIN  DimDate     AS dr ON dr.DateValue = wk.removed
+FROM w
+INNER JOIN DimCustomer AS c ON c.CustomerID = w.W_C_ID   AND c.EffectiveDate <= w.placed AND w.placed < c.EndDate
+INNER JOIN DimSecurity AS s ON s.Symbol     = w.W_S_SYMB AND s.EffectiveDate <= w.placed AND w.placed < s.EndDate
+INNER JOIN DimDate     AS dp ON dp.DateValue = w.placed
+LEFT JOIN  DimDate     AS dr ON dr.DateValue = w.removed
 SETTINGS join_use_nulls = 1;
 
 -- 3. Cancels of watches placed in an earlier batch (pairs with a CNCL and no ACTV in this batch).
