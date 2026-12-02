@@ -2,8 +2,8 @@
 """Run a series of Benchmark Runs (run_pipeline.py) and summarize them (protocol, section 4.5).
 
 Usage (from the repository root, ClickHouse running):
-  python3 part2-tpcdi/scripts/run_series.py --sf 100 --runs 3          # 3 runs of SF 100
-  python3 part2-tpcdi/scripts/run_series.py --sf 10 20 50 100 --runs 3 # the whole campaign
+  python3 part2-tpcdi/scripts/run_series.py --sf 10 20 50 100        # the campaign: 5 runs per SF
+  python3 part2-tpcdi/scripts/run_series.py --sf 100 --runs 3        # 3 runs of SF 100
   python3 part2-tpcdi/scripts/run_series.py --sf 100 --check           # checks only, runs nothing
 
 Before the first run it checks the machine, and stops if a check fails:
@@ -193,7 +193,7 @@ def give_memory_back():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sf", type=int, nargs="+", required=True)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--runs", type=int, default=5, help="runs per SF (protocol 4.5: 5)")
     parser.add_argument("--min-free-gb", type=float, default=14, help="free Windows RAM needed to start")
     parser.add_argument("--min-disk-gb", type=float, default=20, help="free space on D: needed to start")
     parser.add_argument("--check", action="store_true", help="run the checks only")

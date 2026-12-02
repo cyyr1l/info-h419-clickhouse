@@ -420,7 +420,7 @@ The reference SF is the largest SF that meets four conditions:
     generated data itself;
   \item both incremental phases stay under the 3600\,s limit of the
     specification (\S7.2.1.1.1);
-  \item the Historical Load is short enough for three runs per SF.
+  \item the Historical Load is short enough for five runs per SF.
 \end{enumerate}
 
 A full trial run at SF-100 met these conditions:
@@ -607,8 +607,11 @@ price/performance metric (\S7.6.2), because we have no pricing.
 
 \subsection{Repetitions and Controls}
 \textbf{Repetitions.} The specification runs the benchmark once. We run
-each SF three times, each time as a full Benchmark Run from a clean start.
-We report:
+each SF five times, each time as a full Benchmark Run from a clean start,
+and all SFs in one session, so that they share the same machine state.
+A check of three SF-100 runs showed a spread of 25\,\% in $E_H$. The
+computing steps were stable. The spread came from reading the raw files
+from the disk. We report:
 \begin{itemize}
   \item the median of $E_H$, $E_{I1}$, $E_{I2}$ and TPC\_DI\_RPS, with
     their minimum and maximum;
@@ -678,7 +681,7 @@ run:
   \item \textbf{Single machine.} The orchestrator, ClickHouse and the
     Staging Area run on the same machine.
   \item \textbf{Our additions.} Step timing, the clock correction of the
-    step times, the unfloored throughputs and three runs per SF.
+    step times, the unfloored throughputs and five runs per SF.
 \end{itemize}
 
 % =====================================================================

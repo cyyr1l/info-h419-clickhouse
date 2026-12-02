@@ -43,7 +43,7 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   1. the raw files and the database fit on disk;
   2. a full run passes the audit, except for failures that come from the generated data itself (each one explained);
   3. both incremental phases stay under 3600 s;
-  4. the historical load is short enough for 3 runs per SF (section 4.5).
+  4. the historical load is short enough for 5 runs per SF (section 4.5).
 
   Roadmap: try SF 100 at the end of week 7 (historical load only), and decide by Sun 6 Dec.
 - **Decided on 1 Dec: reference SF 100, series SF 10, 20, 50, 100.**
@@ -211,7 +211,9 @@ The spec only times phases. To see which steps dominate, the orchestrator also t
   - **"Row counts match when joined to dimensions":** a fact row may only become visible after the dimension rows it references. So dimensions are always written before the facts that use them.
 
 ### 4.5 Repetitions (our addition)
-- The spec runs once. We run each SF 3 times; the roadmap says 2–3 if time allows. Each run is a full Benchmark Run from a clean start.
+- The spec runs once. **We run each SF 5 times** (decided on 2 Dec, after the variability check below: with a 25 % spread, the median of 5 runs is steadier than the median of 3). Each run is a full Benchmark Run from a clean start.
+- The whole campaign runs in one session, so that every SF has the same machine state: `run_series.py --sf 10 20 50 100 --runs 5`, about 75 min. The machine is not used during the session.
+- The 3 runs of the variability check are not campaign runs: they only support the check below. Their output is not committed; it is kept locally in `data/tpcdi/variability-20261202/`.
 - We report the median of EH, EI1, EI2 and TPC_DI_RPS with their min and max, and the median time of each step.
 - There are no warm runs, because §7.1 forbids caches left from an earlier run.
 - A measured run needs a quiet machine. On 2 Dec, the SF 100 runs made while the user was working had twice the CPU-wait share of 1 Dec (0.14 to 0.16 against 0.07, from `OSCPUWaitMicroseconds` / CPU time in `system.query_log`). Their FactMarketHistory query took 69 s and 107 s against 41 s, for the same work: same rows, same disk reads.
@@ -269,7 +271,7 @@ Charts are generated from these files by scripts only (④).
 - **Audit failures caused by the data:** a valid run passes every audit test (§7.2.6.7), but the generated data makes some tests fail whatever the implementation (section 2):
   - 'DimCustomer age range alerts': DIGen's DOB counters of Batch2 and Batch3 (SF 10, 50 and 100);
   - 'DimCustomer row count', 'FactWatches row count' and 'FactWatches active watches' at SF 100.
-- **Our additions:** step timing, the clock correction of step times, the unfloored throughputs and 3 runs per SF.
+- **Our additions:** step timing, the clock correction of step times, the unfloored throughputs and 5 runs per SF.
 - **Single machine:** the orchestrator, ClickHouse and the Staging Area all run on one machine.
 
 ## 8. Decision log
@@ -288,7 +290,7 @@ Proposed in this protocol:
 7. **Data visibility schedule:** data visibility 1 at the start of IU1, data visibility 2 right after it, then data visibility 2 every 60 s (section 4.4).
 8. **FINAL reads:** `final = 1` in the validation, visibility and audit sessions (section 4.4).
 9. **Step times:** measured with the monotonic clock and divided by the drift factor measured at each run (section 1.1).
-10. **Repetitions:** 3 runs per SF, reported as the median with min and max (section 4.5).
+10. **Repetitions:** 5 runs per SF (2 Dec; 3 before the variability check), all SFs in one session, reported as the median with min and max (section 4.5).
 11. **DimTrade BatchID** (29 Nov): the batch of the latest change, as the audit requires (section 7).
 12. **Reference SF** (1 Dec): SF 100, series SF 10, 20, 50, 100 (section 2).
 
