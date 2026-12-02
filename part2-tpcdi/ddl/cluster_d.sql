@@ -1,7 +1,8 @@
 -- Cluster D tables (role 4): staging for DailyMarket and WatchHistory, FactMarketHistory and FactWatches.
 -- Types follow the group rule: SK_T -> UInt64, BatchID -> UInt32, DATE -> Date32, NUM(m,n) -> Decimal(m,n).
 
--- Staging for Batch1/DailyMarket.txt (historical format, no CDC columns).
+-- Staging for DailyMarket.txt. The Historical Load truncates it, the incremental batches append to it,
+-- because the 52-week high/low of a new row needs the prices of the year before.
 CREATE TABLE IF NOT EXISTS stg_DailyMarket
 (
     DM_DATE   Date32,
@@ -9,12 +10,15 @@ CREATE TABLE IF NOT EXISTS stg_DailyMarket
     DM_CLOSE  Decimal(8, 2),
     DM_HIGH   Decimal(8, 2),
     DM_LOW    Decimal(8, 2),
-    DM_VOL    Int64           -- NUM(12), Int64 like SharesOutstanding in DimSecurity
+    DM_VOL    Int64,          -- NUM(12), Int64 like SharesOutstanding in DimSecurity
+    BatchID   UInt32 DEFAULT 1
 )
 ENGINE = MergeTree
 ORDER BY (DM_S_SYMB, DM_DATE);
+-- For a database created before BatchID was added to the staging table.
+ALTER TABLE stg_DailyMarket ADD COLUMN IF NOT EXISTS BatchID UInt32 DEFAULT 1;
 
--- Staging for Batch1/WatchHistory.txt (historical format, no CDC columns).
+-- Staging for WatchHistory.txt of the current batch (the CDC columns of Batch2/3 are not kept).
 CREATE TABLE IF NOT EXISTS stg_WatchHistory
 (
     W_C_ID   UInt64,
