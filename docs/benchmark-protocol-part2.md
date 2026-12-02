@@ -27,6 +27,10 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   - The official phase times (section 4.1) come from ClickHouse timestamps (`now64()`, which reads the realtime clock). So they follow Windows time, up to the size of one step.
   - Our step durations (section 4.2) use `time.perf_counter()`, which is monotonic and never steps, divided by the drift factor. The run script measures this factor against the Windows clock before and after every run (60 s each) and stores both values in `environment.json`.
   - ClickHouse's `query_duration_ms` is monotonic as well. Divide it by the same factor before comparing it with wall times.
+- **1 Dec: the drift has gone.** Windows had updated itself to 11 Pro 26H2 (build 26300.9974; Part I ran on 25H2, build 26200), last restarted on 29 Nov.
+  - The factor measured over 60 s was 0.9985. The 10 s measurements of the day's pipeline runs gave 0.997 to 1.001.
+  - We do not know whether the update fixed it. The runs keep measuring and applying the factor, so nothing changes in the method.
+  - ClickHouse's memory limit is dynamic (`memory_worker_dynamic_hard_limit = 1`): 18.9 GiB on 1 Dec, 19.3 GiB on 24 Oct.
 
 ## 2. Scale factors
 - **DIGen:** `java -jar DIGen.jar -sf <SF> -o data/tpcdi/sf<SF>`, with SF ≥ 3. It writes `Batch1/`, `Batch2/`, `Batch3/` and `digen_report.txt`.
@@ -35,11 +39,15 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
 - **Limits from the spec:** each incremental update phase must take at most 3600 s (§7.2.1.1.1, §7.2.2). All batches of a run use the same SF (§7.2.1.1.3).
 - **Reference SF:** the largest SF that meets all of these:
   1. the raw files and the database fit on disk;
-  2. a full run passes the audit;
+  2. a full run passes the audit, except for failures that come from the generated data itself (each one explained);
   3. both incremental phases stay under 3600 s;
   4. the historical load is short enough for 3 runs per SF (section 4.5).
 
   Roadmap: try SF 100 at the end of week 7 (historical load only), and decide by Sun 6 Dec.
+- **Decided on 1 Dec: reference SF 100, series SF 10, 20, 50, 100.**
+  - SF 100 meets the criteria in the trial below: 61 GB left on disk, EH about 3 min, at most 7.6 GiB per query.
+  - Its audit failures that remain once every incremental is written come from the generated data (trial of 1 Dec).
+  - SF 200 was not tried: it needs about 40 GB more disk than D: has, and DimTrade would need about 15 GiB of the 19.3 GiB limit.
 - **SF 100 trial (17 Nov), historical load only.** The machine was in use at the same time, so the times are rough.
   - Steps that existed:
     - cluster A and the cluster B staging;
@@ -56,7 +64,51 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   - Rule: when a query joins a large CTE with small dimensions, check `JoinBuildTableRowCount` in `system.query_log`. If the large side was built, set `query_plan_join_swap_table = false`.
   - So SF 100 fits on disk, in memory and in time. Still to check: clusters B and D in full, and the incremental phases.
   - DimTrade's memory grows with the SF (0.9 GiB at SF 10). At SF 200 it would take about 15 GiB, so it is the next limit.
+- **SF 100 full-pipeline trial (1 Dec).**
+  - Setup: Cyril's orchestrator (PR #16) with PR #14 merged locally, `--no-cold-reset`, FactWatches added after FactMarketHistory. The machine was in use; the other containers were stopped.
+  - Init → HL → IU1 → IU2 ran without a failed step: EH 180.8 s, EI1 3.9 s, EI2 2.6 s, about 4 min in all. The incremental updates of clusters B and D are not written yet.
+  - Slowest HL steps: FactMarketHistory 42 s plus its staging 36 s, DimTrade 22 s, FactWatches 16 s plus its staging 18 s, CustomerMgmt.xml (Python) 15 s.
+  - Peak memory per query: DimTrade 7.6 GiB, FactMarketHistory 5.9 GiB, FactWatches 4.1 GiB. WSL used at most 10.3 GB. The database takes 6.3 GiB.
+  - Disk on 1 Dec: WSL (`D:\WSL`) and Docker (`D:\Docker`) are both on D:, which has 61 GB free. SF 200 would need about 40 GB more, so it was not tried.
+  - Audit: 232/258 OK. 22 failures are the same as at SF 10 (missing incrementals, PR #14's alert counts). 4 more appear only at SF 100:
+    - 'DimCustomer age range alerts', batch 3: Batch3's audit expects 6 DOB alerts, but no DOB of the source breaks the rule. DIGen's counter is wrong (see the DOB check below).
+    - 'DimCustomer row count', batch 1: 217,898 rows for a minimum of 217,900 (C_NEW + C_INACT + C_UPDCUST).
+      - Two customers have two actions on the same day: C_ID 873 has NEW and UPDCUST, C_ID 17988 has UPDCUST and INACT.
+      - Daily consolidation (§4.4.1.5, audit test 'DimCustomer consolidation') merges each pair into one version.
+      - So on this data these two audit tests cannot both pass.
+    - 'FactWatches row count' and 'FactWatches active watches', batch 1: 12,271 of the 24,014,048 watches find no DimSecurity version valid on their placed date, so they are dropped.
+      - 11,648 are placed 1 to 110 days before the security's first FINWIRE record.
+      - 623 are on 203 symbols that do not appear in FINWIRE at all.
+      - At SF 10 there are none.
+  - So at SF 100, criterion 2 cannot be met to the letter: the generated data itself breaks 'DimCustomer row count', the 623 watches and the DOB counters.
+- **DOB counters of Batch2 and Batch3 (checked 2 Dec).** The audit test 'DimCustomer age range alerts' compares the 'DOB out of range' alerts with C_DOB_TO + C_DOB_TY. The rule (§4.6.4.5) is DOB < Batch Date − 100 years (too old) or DOB > Batch Date (too young).
+  - Source DOBs that break the rule, against DIGen's counters:
+
+    | SF | Batch | Source: too old, too young | Audit: C_DOB_TO, C_DOB_TY |
+    |---|---|---|---|
+    | 10 | 2 | 0, 1 | **1**, 1 |
+    | 10 | 3 | 0, 0 | 0, 0 |
+    | 20 | 2 and 3 | 0, 0 | 0, 0 |
+    | 50 | 2 | 2, 0 | **7**, 0 |
+    | 50 | 3 | 1, 0 | **3**, 0 |
+    | 100 | 2 | 0, 0 | **6**, 0 |
+    | 100 | 3 | 0, 0 | **6**, 0 |
+
+  - In every case, C_DOB_TO is the number of DOBs before some date between 1918-09-04 and 1918-10-13, about 14 months after the spec's limit (1917-07-08 for Batch2, 1917-07-09 for Batch3).
+  - Batch1 (CustomerMgmt.xml) follows the spec's limit: the test passes after the HL at SF 10 and SF 100.
+  - So the test fails whatever the implementation: batch 2 at SF 10, batches 2 and 3 at SF 50 and SF 100. We keep the spec's rule and explain these failures.
 - **Series:** the reference SF and three smaller SFs (0.1×, 0.2× and 0.5× the reference), all ≥ 3. Part I taught us to check the generator before fixing the series. Using `digen_report.txt` and the audit files, check that every table grows with the SF.
+  - Generated on 1 Dec with `gen_data.py`:
+
+    | SF | Records (Batch1 / 2 / 3) | Raw files | DIGen time |
+    |---|---|---|---|
+    | 10 | 15,980,433 / 67,451 / 67,381 | 0.96 GiB | 14 s |
+    | 20 | 32,314,854 / 135,595 / 135,594 | 1.91 GiB | 20 s |
+    | 50 | 80,704,451 / 339,139 / 339,137 | 4.80 GiB | 38 s |
+    | 100 | 160,873,381 / 677,582 / 677,508 | 9.6 GiB | 83 s (17 Nov) |
+  - Growth check:
+    - All 94 audit values grow with the SF, except two alert counts of 0–7 (C_DOB_TO, C_DOB_TY in Batch2), which vary at random.
+    - The reference files (Date, Time, Industry, StatusType, TaxRate, TradeType, BatchDate) have a fixed size, as the spec defines them.
 - **Generation (measured on 10 Nov):**
   - PDGF, the engine behind DIGen, is multi-threaded. SF 3 (267 MiB) and SF 10 (960 MiB) each take about 12 s, so generation is not a bottleneck.
   - Batch2 and Batch3 are tiny, about 0.4% of the Batch1 rows (SF 10: 15,980,433 / 67,451 / 67,381).
@@ -189,6 +241,9 @@ Charts are generated from these files by scripts only (④).
 - **Commits:** ClickHouse has no multi-statement transactions. While a large INSERT runs, its rows become visible part by part. §4.3.5.2 allows this, as long as the visible rows are complete. A phase is complete when all its statements have returned.
 - **Ported queries:** the queries of Appendices A–C are ported to ClickHouse (§3.4.11). One change is `now64(3)` instead of `CURRENT_TIMESTAMP`, to get 0.1 s precision. Every change is disclosed.
 - **DimTrade BatchID:** an updated trade gets the BatchID of its latest update. §4.6.7.2 says the BatchID of creation, but then the audit test 'DimTrade date check' fails (429 trades at SF 10). Details in `docs/tpcdi-cluster-c.md` §5.
+- **Audit failures caused by the data:** a valid run passes every audit test (§7.2.6.7), but the generated data makes some tests fail whatever the implementation (section 2):
+  - 'DimCustomer age range alerts': DIGen's DOB counters of Batch2 and Batch3 (SF 10, 50 and 100);
+  - 'DimCustomer row count', 'FactWatches row count' and 'FactWatches active watches' at SF 100.
 - **Our additions:** step timing, the clock correction of step times, the unfloored throughputs and 3 runs per SF.
 - **Single machine:** the orchestrator, ClickHouse and the Staging Area all run on one machine.
 
@@ -210,8 +265,7 @@ Proposed in this protocol:
 9. **Step times:** measured with the monotonic clock and divided by the drift factor measured at each run (section 1.1).
 10. **Repetitions:** 3 runs per SF, reported as the median with min and max (section 4.5).
 11. **DimTrade BatchID** (29 Nov): the batch of the latest change, as the audit requires (section 7).
-
-Still to decide: the reference SF and the series (section 2).
+12. **Reference SF** (1 Dec): SF 100, series SF 10, 20, 50, 100 (section 2).
 
 ## 9. Sources
 - TPC-DI Standard Specification, revision 1.1.0, November 2014. TPC now lists TPC-DI among its obsolete workloads.

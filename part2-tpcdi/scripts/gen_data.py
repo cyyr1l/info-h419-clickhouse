@@ -8,8 +8,9 @@ Output: data/tpcdi/sf<SF>/Batch1, Batch2, Batch3, the *_audit.csv files, digen_r
 and manifest.json (generation time and sizes). This folder is the Staging Area: never
 modify it. An existing sf<SF> folder is never overwritten (delete it first).
 
-Requires the DIGen zip from tpc.org in tools/ (*TPC-DI-Tool.zip). Each run builds the
-Docker image infoh419/tpcdi-digen:1.1.0 (from the build cache after the first time).
+Requires the DIGen zip from tpc.org in tools/ (*TPC-DI-Tool.zip). The first run builds the
+Docker image infoh419/tpcdi-digen:1.1.0 (this needs the network); later runs reuse it. To
+rebuild it, delete it first: docker image rm infoh419/tpcdi-digen:1.1.0
 
 Licence: running this script means accepting the PDGF licence (PDGF/LICENSE.txt in the
 TPC-DI tools zip), because the script answers DIGen's licence prompt for you. PDGF may only
@@ -37,6 +38,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 COMPOSE = ["docker", "compose", "-f", str(REPO / "docker" / "docker-compose.yml"), "--profile", "tools"]
+IMAGE = "infoh419/tpcdi-digen:1.1.0"
 MB_PER_SF = 100            # SF 10 is about 960 MiB of raw files
 EXPECTED = {               # files that must exist in every generated data set
     "Batch1": ["BatchDate.txt", "CustomerMgmt.xml", "Prospect.csv", "HR.csv", "Date.txt", "Time.txt",
@@ -60,8 +62,11 @@ def run_digen(sf, out_rel, report):
     if hasattr(os, "getuid"):
         env.setdefault("UID", str(os.getuid()))
         env.setdefault("GID", str(os.getgid()))
-    command = COMPOSE + ["run", "--rm", "-T", "tpcdi-digen",
-                         "java", "-jar", "DIGen.jar", "-sf", str(sf), "-o", f"/data/{out_rel}"]
+    # Reuse the image once it exists. Rebuilding it needs the network (apt-get) as soon as Docker
+    # has dropped its build cache, and then fails offline. The first run builds it (pull_policy).
+    have_image = subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode == 0
+    command = COMPOSE + ["run", "--rm", "-T"] + (["--pull", "never"] if have_image else []) + [
+        "tpcdi-digen", "java", "-jar", "DIGen.jar", "-sf", str(sf), "-o", f"/data/{out_rel}"]
     print("$", " ".join(command[4:]))
     process = subprocess.Popen(command, stdin=subprocess.PIPE, env=env)
     try:
