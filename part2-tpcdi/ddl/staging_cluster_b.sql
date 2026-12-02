@@ -79,3 +79,4 @@ CREATE TABLE stg_Prospect
     NetWorth Nullable(String)
 )
 ENGINE = MergeTree ORDER BY tuple();
+
