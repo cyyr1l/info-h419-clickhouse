@@ -63,17 +63,10 @@ CONTAINER = "infoh419-clickhouse"
 DDL_FILES = [
     "ddl/staging_cluster_a.sql", "ddl/cluster_a.sql",          # role 1
     "ddl/staging_cluster_b.sql", "ddl/cluster_b.sql",          # role 1 (staging), role 3
+    "ddl/staging_cluster_b_incremental.sql",                   # role 3 (stg_Customer, stg_Account), PR #17
     "ddl/staging_cluster_c.sql", "ddl/cluster_c.sql",          # role 2
     "ddl/cluster_d.sql", "ddl/dimessages_audit.sql",           # role 4
 ]
-
-# Tables whose DDL is not written yet: created as stand-ins so that validation.sql can run.
-# Remove an entry as soon as its owner adds the real DDL.
-STAND_INS = {
-    "FactWatches": "CREATE TABLE FactWatches (SK_CustomerID UInt64, SK_SecurityID UInt64, "
-                   "SK_DateID_DatePlaced UInt64, SK_DateID_DateRemoved Nullable(UInt64), BatchID UInt32) "
-                   "ENGINE = MergeTree ORDER BY (SK_CustomerID, SK_SecurityID)",
-}
 
 # Steps of each phase, in dependency order (protocol, section 3; docs/tpcdi-cluster-c.md, section 8).
 # ("sql", file): each INSERT of the file is one step. ("xml", None): CustomerMgmt.xml (Python).
@@ -93,10 +86,17 @@ HL_STEPS = [
     ("sql", "etl/factcashbalances_historical.sql"),
     ("sql", "etl/factholdings_historical.sql"),
     ("sql", "etl/factmarkethistory_historical.sql"),    # D (role 4): needs DimSecurity, DimCompany, Financial
+    ("sql", "etl/factwatches_historical.sql"),          # D (role 4): needs DimCustomer, DimSecurity
 ]
 IU_STEPS = [
-    ("sql", "etl/staging_cluster_b_incremental.sql"),   # B staging (role 1): Customer.txt, Account.txt
+    ("sql", "etl/staging_cluster_b_incremental.sql"),   # B staging (role 3, PR #17): Customer.txt, Account.txt
     ("sql", "etl/staging_prospect.sql"),                # B staging (role 1): Prospect.csv
+    ("sql", "etl/cluster_b_prepare_incremental.sql"),   # B (role 3, PR #17), in this order
+    ("sql", "etl/dimcustomer_batch_incremental.sql"),
+    ("sql", "etl/dimaccount_batch_incremental.sql"),
+    ("sql", "etl/prospect_incremental.sql"),
+    ("sql", "etl/cluster_b_publish_incremental.sql"),   # EXCHANGE TABLES: DimCustomer, DimAccount, Prospect
+    ("sql", "etl/cluster_b_incremental_messages.sql"),
     ("sql", "etl/staging_cluster_c_incremental.sql"),   # C (role 2)
     ("sql", "etl/dimtrade_incremental.sql"),            # needs the DimAccount update of the batch
     ("sql", "etl/factcashbalances_incremental.sql"),
@@ -105,9 +105,8 @@ IU_STEPS = [
 # Steps whose SQL file does not exist yet, by owner. Move them into the lists above (at the
 # place given here) when the file is merged.
 PENDING = {
-    "HL": ["FactWatches (role 4, after FactMarketHistory)"],
-    "IU": ["DimCustomer, DimAccount, Prospect updates (role 3, before staging_cluster_c_incremental.sql)",
-           "FactMarketHistory, FactWatches updates (role 4, at the end)"],
+    "HL": [],
+    "IU": ["FactMarketHistory, FactWatches updates (role 4, at the end)"],
 }
 
 VALIDATION = "scripts/audit/validation.sql"
@@ -230,7 +229,7 @@ def cold_reset(ch, wait_s=180):
         try:
             if ch.query("SELECT 1", database=False) == "1":
                 return
-        except (RuntimeError, SystemExit):
+        except (Exception, SystemExit):         # refused, reset or closed while ClickHouse starts
             pass
         time.sleep(1)
     raise RuntimeError(f"{CONTAINER} did not answer after {wait_s} s")
@@ -341,13 +340,11 @@ class Pipeline:
     def initialization(self):
         print("Initialization (BatchID 0)", flush=True)
         self.ch.query(f"CREATE DATABASE {self.db} ENGINE = Atomic", database=False)
-        statements = [s for f in DDL_FILES for s in split_sql((PART2 / f).read_text())]
+        for f in DDL_FILES:
+            if not (PART2 / f).is_file():
+                print(f"  note: {f} does not exist yet, skipped", flush=True)
+        statements = [s for f in DDL_FILES if (PART2 / f).is_file() for s in split_sql((PART2 / f).read_text())]
         self.step("Init", 0, "DDL: staging and DW tables", "", statements)
-        existing = set(self.ch.query("SELECT name FROM system.tables WHERE database = currentDatabase()").split())
-        for table, ddl in STAND_INS.items():
-            if table not in existing:
-                print(f"  note: {table} has no DDL yet, created as a stand-in", flush=True)
-                self.ch.query(ddl)
         self.status("Init", 0)
         self.validation("Init", 0)
 

@@ -190,7 +190,7 @@ def main(argv=None):
 
     if args.init:
         ch.query(f"CREATE DATABASE IF NOT EXISTS {db}")
-        for table in ("stg_CustomerMgmt", "stg_Prospect", "stg_Customer", "stg_Account"):
+        for table in ("stg_CustomerMgmt", "stg_Prospect"):
             ch.query(f"DROP TABLE IF EXISTS {table} SYNC", db)
         for sql in statements((PART2 / "ddl" / "staging_cluster_b.sql").read_text()):
             ch.query(sql, db)
