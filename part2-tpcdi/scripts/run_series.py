@@ -9,8 +9,10 @@ Usage (from the repository root, ClickHouse running):
 Before the first run it checks the machine, and stops if a check fails:
   - no other Docker container is running;
   - Windows has at least --min-free-gb of free RAM. An SF 100 run takes up to about 8 GiB in one
-    query and about 12 GB of WSL memory in all. With less free RAM, Windows starts paging, the
-    desktop freezes and the times are no longer valid. The largest Windows processes are listed;
+    query and about 10 GB of WSL memory. The VM's page cache then fills the rest of the WSL limit
+    (24 GB), so Windows keeps only about 2 GB free: do not use the machine during a series. If
+    other apps already hold the RAM, Windows starts paging, the desktop freezes and the times are
+    no longer valid. The largest Windows processes are listed;
   - D: (WSL and Docker) has at least --min-disk-gb free;
   - the data of each SF exists (data/tpcdi/sf<SF>/).
 

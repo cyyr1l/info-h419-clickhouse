@@ -216,9 +216,26 @@ The spec only times phases. To see which steps dominate, the orchestrator also t
 - There are no warm runs, because §7.1 forbids caches left from an earlier run.
 - A measured run needs a quiet machine. On 2 Dec, the SF 100 runs made while the user was working had twice the CPU-wait share of 1 Dec (0.14 to 0.16 against 0.07, from `OSCPUWaitMicroseconds` / CPU time in `system.query_log`). Their FactMarketHistory query took 69 s and 107 s against 41 s, for the same work: same rows, same disk reads.
 - The series are started with `part2-tpcdi/scripts/run_series.py`.
-  - It refuses to start while other containers run, while Windows has less than 14 GB of free RAM, or while D: has less than 20 GB free. An SF 100 run takes up to 8 GiB in one query and about 12 GB of WSL memory in all.
+  - It refuses to start while other containers run, while Windows has less than 14 GB of free RAM, or while D: has less than 20 GB free.
+  - An SF 100 run takes up to 8 GiB in one query and about 10 GB of WSL memory. The VM's page cache then fills the rest of the WSL limit (24 GB), so Windows keeps only about 2 GB free. Nobody uses the machine during a series.
   - During the series it samples memory. It reports each run's CPU-wait share, the median, min and max, and the spread.
   - At the end it drops the page cache of the Docker VM, so that Windows gets its RAM back.
+- **Variability check (2 Dec, quiet machine, 3 runs of SF 100 from main).**
+
+  | Run | EH | EI1 | EI2 | TPC_DI_RPS | CPU-wait share |
+  |---|---|---|---|---|---|
+  | 1 | 170.4 s | 11.7 s | 13.1 s | 18,850 | 0.080 |
+  | 2 | 187.6 s | 11.0 s | 13.1 s | 17,965 | 0.055 |
+  | 3 | 145.5 s | 11.0 s | 17.0 s | 20,400 | 0.076 |
+
+  - The slow runs of 2 Dec (EH 241 and 340 s) came from the busy machine: on a quiet machine, EH is back to 146–188 s.
+  - The spread of EH is still 25 %. The compute steps are stable: FactMarketHistory 33.0–36.3 s, FactWatches 14.1–15.5 s, CustomerMgmt.xml 14.8–15.4 s.
+  - The spread comes from reading the raw files. For the same bytes, the time spent in disk reads (`DiskReadElapsedMicroseconds`) changes a lot:
+    - stg_DailyMarket (2.98 GiB): 36.6, 13.6 and 4.3 s;
+    - stg_CashTransaction (1.03 GiB): 1.7, 17.9 and 1.2 s;
+    - stg_WatchHistory (1.33 GiB): 27.3, 11.8 and 17.2 s.
+  - Likely cause: the cold reset empties the VM's page cache, but not Windows' cache of the virtual disk file. Windows has only about 2 GB free during a run, so how much of a file comes from RAM and how much from the SSD varies from run to run.
+  - All 9 audit failures of each run come from the data (section 2).
 
 ## 5. Settings and failures
 - **Settings:** one settings profile for the whole DI application, the same for every SF and every run, and versioned in git.
