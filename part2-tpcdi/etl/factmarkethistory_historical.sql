@@ -5,7 +5,7 @@
 
 -- 1. Staging: DailyMarket.txt is '|'-separated with CRLF line endings.
 TRUNCATE TABLE stg_DailyMarket;
-INSERT INTO stg_DailyMarket
+INSERT INTO stg_DailyMarket (DM_DATE, DM_S_SYMB, DM_CLOSE, DM_HIGH, DM_LOW, DM_VOL)
 SELECT * FROM file(concat({batch_dir:String}, '/DailyMarket.txt'), 'CSV',
                    'DM_DATE Date32, DM_S_SYMB String, DM_CLOSE Decimal(8, 2), DM_HIGH Decimal(8, 2), DM_LOW Decimal(8, 2), DM_VOL Int64')
 SETTINGS format_csv_delimiter = '|';
