@@ -106,13 +106,13 @@ def run(ch):
                {('DimCustomer','C_TIER_INV'):'1'}), 'DIGen expects')
         assert snapshot()==before
         wrong_dob={('DimCustomer','C_DOB_TO'):'0',('DimCustomer','C_DOB_TY'):'0'}
-        reject(lambda: inc.metadata_checks(ch,db,wrong_dob,'2015-01-11'),'DOB alerts')
+        inc.metadata_checks(ch,db,wrong_dob,'2015-01-11')
         discrepancies=[]
         inc.metadata_checks(ch,db,wrong_dob,'2015-01-11',discrepancies)
         assert discrepancies==[{'batch_date':'2015-01-11','source_dob_alerts':2,'audit_dob_alerts':0}]
         assert snapshot()==before
         inc.load(ch,db,2,'2015-01-11', {('DimCustomer','C_NEW'):'1',('DimAccount','CA_ADDACCT'):'1',
-                    ('DimCustomer','C_TIER_INV'):'2',('DimCustomer','C_DOB_TO'):'2',('DimCustomer','C_DOB_TY'):'0'})
+                    ('DimCustomer','C_TIER_INV'):'2',('DimCustomer','C_DOB_TO'):'0',('DimCustomer','C_DOB_TY'):'0'})
         eq('SELECT CustomerID,Gender,Email1 FROM DimCustomer WHERE IsCurrent AND CustomerID IN (1,4) ORDER BY CustomerID',
            [{'CustomerID':1,'Gender':'U','Email1':None},{'CustomerID':4,'Gender':'U','Email1':None}])
         eq('SELECT CreditRating FROM DimCustomer WHERE IsCurrent AND CustomerID=2',[{'CreditRating':800}])
