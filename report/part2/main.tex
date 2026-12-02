@@ -406,9 +406,10 @@ from two different clocks:
     and after the run, and divides the step durations by the mean of the
     two factors.
 \end{itemize}
-On 1~December, after Windows had been updated to 26H2, the factor measured
-over 60\,s was 0.998: the drift of Part~I had disappeared. Each run still measures and applies the
-factor, in case the drift comes back.
+The drift depends on the boot of the machine. On 1~December the factor
+measured over 60\,s was 0.998, so there was no drift. After a restart on
+2~December it was between 1.07 and 1.09 again. This is why every run
+measures the factor and applies it.
 
 \subsection{Scale Factors}
 \label{sec:sf}

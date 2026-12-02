@@ -31,6 +31,8 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   - The factor measured over 60 s was 0.9985. The 10 s measurements of the day's pipeline runs gave 0.997 to 1.001.
   - We do not know whether the update fixed it. The runs keep measuring and applying the factor, so nothing changes in the method.
   - ClickHouse's memory limit is dynamic (`memory_worker_dynamic_hard_limit = 1`): 18.9 GiB on 1 Dec, 19.3 GiB on 24 Oct.
+- **2 Dec: the drift is back** after a restart of the machine (same Windows build). The runs of the day measured 1.075 and 1.071 (SF 10), then 1.071 and 1.089 (SF 100), before and after each run.
+  - So the drift depends on the boot, not on the Windows version. Measuring the factor in every run is required, not optional.
 
 ## 2. Scale factors
 - **DIGen:** `java -jar DIGen.jar -sf <SF> -o data/tpcdi/sf<SF>`, with SF ≥ 3. It writes `Batch1/`, `Batch2/`, `Batch3/` and `digen_report.txt`.
@@ -80,6 +82,7 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
       - 11,648 are placed 1 to 110 days before the security's first FINWIRE record.
       - 623 are on 203 symbols that do not appear in FINWIRE at all.
       - At SF 10 there are none.
+      - The incremental batches have watches on these symbols too (209 ACTV in Batch2, 221 ACTV and 1 CNCL in Batch3), so with the FactWatches incremental (2 Dec) both tests fail for batches 1, 2 and 3.
   - So at SF 100, criterion 2 cannot be met to the letter: the generated data itself breaks 'DimCustomer row count', the 623 watches and the DOB counters.
 - **DOB counters of Batch2 and Batch3 (checked 2 Dec).** The audit test 'DimCustomer age range alerts' compares the 'DOB out of range' alerts with C_DOB_TO + C_DOB_TY. The rule (§4.6.4.5) is DOB < Batch Date − 100 years (too old) or DOB > Batch Date (too young).
   - Source DOBs that break the rule, against DIGen's counters:
