@@ -214,6 +214,11 @@ The spec only times phases. To see which steps dominate, the orchestrator also t
 - The spec runs once. We run each SF 3 times; the roadmap says 2–3 if time allows. Each run is a full Benchmark Run from a clean start.
 - We report the median of EH, EI1, EI2 and TPC_DI_RPS with their min and max, and the median time of each step.
 - There are no warm runs, because §7.1 forbids caches left from an earlier run.
+- A measured run needs a quiet machine. On 2 Dec, the SF 100 runs made while the user was working had twice the CPU-wait share of 1 Dec (0.14 to 0.16 against 0.07, from `OSCPUWaitMicroseconds` / CPU time in `system.query_log`). Their FactMarketHistory query took 69 s and 107 s against 41 s, for the same work: same rows, same disk reads.
+- The series are started with `part2-tpcdi/scripts/run_series.py`.
+  - It refuses to start while other containers run, while Windows has less than 14 GB of free RAM, or while D: has less than 20 GB free. An SF 100 run takes up to 8 GiB in one query and about 12 GB of WSL memory in all.
+  - During the series it samples memory. It reports each run's CPU-wait share, the median, min and max, and the spread.
+  - At the end it drops the page cache of the Docker VM, so that Windows gets its RAM back.
 
 ## 5. Settings and failures
 - **Settings:** one settings profile for the whole DI application, the same for every SF and every run, and versioned in git.
