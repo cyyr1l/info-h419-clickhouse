@@ -91,6 +91,14 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
       - At SF 10 there are none.
       - The incremental batches have watches on these symbols too (209 ACTV in Batch2, 221 ACTV and 1 CNCL in Batch3), so with the FactWatches incremental (2 Dec) both tests fail for batches 1, 2 and 3.
   - So at SF 100, criterion 2 cannot be met to the letter: the generated data itself breaks 'DimCustomer row count', the 623 watches and the DOB counters.
+- **SF 20 and SF 50 (first full runs in the campaign of 3 Dec)**, checked against the raw files and the databases of the last runs:
+  - 'FactWatches row count' (batch 1) and 'FactWatches active watches' (batches 1–3): 22 watches at SF 20 and 991 at SF 50 are placed before the first FINWIRE record of their security, so no DimSecurity version is valid on their placed date.
+    - FactWatches has exactly that many rows fewer than WH_ACTIVE of batch 1.
+    - No watch of any batch is on a symbol missing from FINWIRE, so the row counts of batches 2 and 3 pass. The active-watch test compares cumulative totals, so it carries the batch 1 difference.
+    - Using another DimSecurity version would break the audit test 'FactWatches SK_SecurityID' (EffectiveDate ≤ placed date ≤ EndDate).
+  - 'DimCustomer row count' (batch 1) at SF 50: 108,949 rows for a minimum of 108,950. C_ID 442 has NEW and INACT on the same day, and the daily consolidation merges them, as at SF 100.
+  - At SF 10 none of this happens (0 such watches, no same-day actions).
+- **Audit failures per SF, all caused by the data:** SF 10: 1 (DOB batch 2); SF 20: 4 (FactWatches); SF 50: 7 (DOB batches 2–3, DimCustomer row count, FactWatches); SF 100: 9 (the same, plus the FactWatches row counts of batches 2–3).
 - **DOB counters of Batch2 and Batch3 (checked 2 Dec).** The audit test 'DimCustomer age range alerts' compares the 'DOB out of range' alerts with C_DOB_TO + C_DOB_TY. The rule (§4.6.4.5) is DOB < Batch Date − 100 years (too old) or DOB > Batch Date (too young).
   - Source DOBs that break the rule, against DIGen's counters:
 
@@ -301,7 +309,7 @@ Charts are generated from these files by scripts only (④).
 - **DimTrade BatchID:** an updated trade gets the BatchID of its latest update. §4.6.7.2 says the BatchID of creation, but then the audit test 'DimTrade date check' fails (429 trades at SF 10). Details in `docs/tpcdi-cluster-c.md` §5.
 - **Audit failures caused by the data:** a valid run passes every audit test (§7.2.6.7), but the generated data makes some tests fail whatever the implementation (section 2):
   - 'DimCustomer age range alerts': DIGen's DOB counters of Batch2 and Batch3 (SF 10, 50 and 100);
-  - 'DimCustomer row count', 'FactWatches row count' and 'FactWatches active watches' at SF 100.
+  - 'DimCustomer row count' at SF 50 and SF 100; 'FactWatches row count' and 'FactWatches active watches' at SF 20, SF 50 and SF 100.
 - **Phase times:** the main values come from the monotonic clock corrected for drift, not from the PCR timestamps of §7.5, because the realtime clock steps (sections 1.1 and 4.1). The official values are reported next to them.
 - **Our additions:** step timing, the clock correction of step times, the unfloored throughputs and 5 runs per SF.
 - **Single machine:** the orchestrator, ClickHouse and the Staging Area all run on one machine.
