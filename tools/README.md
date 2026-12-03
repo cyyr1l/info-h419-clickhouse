@@ -12,3 +12,13 @@ changes to the query templates are in `part1-tpcds/queries/templates/`, not in t
 
 Results produced with this kit in this repository are derived from TPC-DS and are not comparable to
 published TPC Benchmark Results.
+
+## TPC-DI tools (not included)
+
+The TPC-DI Tools v1.1.0 (DIGen and PDGF) are not in this repository: the PDGF licence does not allow
+redistribution. Download them from https://www.tpc.org and put the zip, unchanged, in this folder. Its name
+ends with `-TPC-DI-Tool.zip`, and Git ignores it. `part2-tpcdi/scripts/gen_data.py` builds a Docker image
+from it (`docker/tpcdi-digen/Dockerfile`); see the README, Part II, step 1.
+
+Results produced with these tools in this repository are derived from TPC-DI and are not comparable to
+published TPC Benchmark Results.

@@ -6,7 +6,8 @@
 Results in this repository are *derived from* TPC-DS and TPC-DI. They are not official TPC results.
 
 Part I (TPC-DS) is complete: the steps below rebuild it from scratch, from the data generation to the
-charts of the report. Part II (TPC-DI) has not started yet.
+charts of the report. For Part II (TPC-DI), [its section](#part-ii-tpc-di) generates the data, runs the
+whole ETL with its audit, and reruns our measurement campaign.
 
 ## Quick start: one command
 
@@ -42,9 +43,16 @@ info-h419-clickhouse/
 │   ├── results/               # raw results of our runs (SF 12, 20, 30, 50), one folder per run
 │   ├── analysis/              # charts and tables of the report, EXPLAIN of the slowest queries
 │   └── query_status.md        # validation status of the 99 queries
-├── part2-tpcdi/               # Part II (not started)
+├── part2-tpcdi/
+│   ├── ddl/                   # staging and data warehouse tables per cluster (A to D), DImessages and Audit
+│   ├── etl/                   # one SQL file per target table, for the historical load and the incremental updates
+│   ├── scripts/               # gen_data (DIGen), loaders, run_pipeline (orchestrator), timing, run_series, tests
+│   │   └── audit/             # audit query (Appendix A), batch validation (B), data visibility (C), audit loader
+│   ├── tests/                 # tests of cluster B and of the audit queries
+│   ├── results/               # our campaign: one folder per run (sf<SF>/<run_id>/) and per series (series/<id>/)
+│   └── analysis/              # charts of the report (in progress)
 ├── report/                    # output folder of the charts (report/part1/figures/); the reports are submitted as PDF
-└── tools/                     # TPC-DS Tools v4.0.0 (TPC licence, see tools/README.md)
+└── tools/                     # TPC-DS Tools v4.0.0 (TPC licence, see tools/README.md); the TPC-DI tools go here, not in Git
 ```
 
 Generated files go to `data/` (raw data, generated queries, validation output, logs), which is not versioned.
@@ -260,7 +268,151 @@ The tests that need ClickHouse are skipped when no server answers on `localhost:
 
 ## Part II: TPC-DI
 
-Not started yet. It will use the same ClickHouse server and the TPC-DI Tools v1.1.0 (DIGen), also in `tools/`.
+Run every command from the root of the repository. The method is described in
+[`docs/benchmark-protocol-part2.md`](docs/benchmark-protocol-part2.md) and in Section 6 of the report.
+
+**Requirements:** the same as for [Part I](#requirements): Docker and Python 3.10 or later (standard library
+only), and WSL2 on Windows. At SF 10, the largest query uses about 1 GiB and WSL2 used at most 4.2 GB. For
+our series up to SF 100, plan about 30 GB of free disk; we gave WSL2 24 GB of memory, and the largest query at
+SF 100 uses about 8 GiB ([details](#expected-time-and-disk-use-part-ii)).
+
+### 1. The TPC-DI tools (DIGen)
+
+Unlike the TPC-DS kit, the TPC-DI tools are not in the repository: the licence of PDGF, the data generator
+inside DIGen, does not allow redistribution. Download **TPC-DI Tools v1.1.0** for free from the TPC website
+(https://www.tpc.org, TPC-DI in the current specifications) and put the zip, unchanged, in `tools/`. Its name
+ends with `-TPC-DI-Tool.zip`, and Git ignores it.
+
+Running `gen_data.py` means accepting the PDGF licence (`PDGF/LICENSE.txt` in the zip), because the script
+answers DIGen's licence prompt for you: PDGF may only be used to generate TPC-DI data, for internal, academic
+or research purposes. The first run builds a Docker image with Java 8 and DIGen
+(`infoh419/tpcdi-digen:1.1.0`), so it needs internet access; later runs reuse it.
+
+### 2. Start ClickHouse
+
+As in [step 2 of Part I](#2-start-clickhouse). Both parts use the same server.
+
+### 3. Generate the data
+
+```bash
+python3 part2-tpcdi/scripts/gen_data.py --sf 10      # data/tpcdi/sf10/, about 15 s
+```
+
+It writes `Batch1/`, `Batch2/`, `Batch3/`, the `*_audit.csv` files and `digen_report.txt`, then checks them,
+because DIGen exits with code 0 even when it fails. This folder is the Staging Area of the benchmark: never
+change it. The SF must be at least 3. An existing folder is never overwritten: DIGen is deterministic, so to
+regenerate a data set, delete its folder and run the script again.
+
+### 4. One Benchmark Run
+
+```bash
+python3 part2-tpcdi/scripts/run_pipeline.py --sf 10      # about 2.5 minutes
+```
+
+The orchestrator performs a whole Benchmark Run without any manual step:
+
+1. a clean start: it drops the database `tpcdi_sf10`, restarts ClickHouse and drops the page cache, so every
+   run is a cold run;
+2. Initialization: it creates every table;
+3. the Historical Load (`Batch1/`), then Incremental Updates 1 and 2 (`Batch2/`, `Batch3/`). Each phase ends
+   with the batch validation query, which writes the phase completion record. During the incremental
+   updates, a second session runs the data visibility queries;
+4. the Automated Audit: it loads the audit files and runs the audit query (Appendix A of the specification).
+
+It also measures the drift of the clock for 60 s before and after the run, because the clock of WSL2 can
+run fast (report, Section 6.1).
+
+The last line reads, for example, `DONE  Benchmark Run 20261203-012618 of SF 10 up to IU2, audit: 1 test(s)
+failed`. The generated data itself makes a few audit tests fail, whatever the implementation (report,
+Section 6.7). These are the failures to expect:
+
+| SF | Failed audit tests |
+|---|---|
+| 10 | 1: DimCustomer age range alerts (batch 2) |
+| 20 | 4: FactWatches row count (batch 1), FactWatches active watches (batches 1 to 3) |
+| 50 | 7: the 4 of SF 20, DimCustomer age range alerts (batches 2 and 3), DimCustomer row count (batch 1) |
+| 100 | 9: the 7 of SF 50, FactWatches row count (batches 2 and 3) |
+
+The results go to `part2-tpcdi/results/sf<SF>/<run_id>/`:
+
+- `summary.json`: the phase times E_H, E_I1 and E_I2, the throughputs and TPC_DI_RPS, both from the
+  monotonic clock (under `monotonic`, our main values) and from the timestamps of the phase completion
+  records (the official definition), plus the result of the audit;
+- `steps.csv`: one row per step, with its time, the rows and bytes it read and wrote, and its peak memory;
+- `audit.csv` (one row per audit test), `rowcounts.csv`, `environment.json` (machine, versions, clock
+  drift, git commit) and a copy of `digen_report.txt`;
+- `dimessages.csv`, the whole DImessages table. It is not committed, because it takes up to 93 MB per run.
+
+For development, `--no-cold-reset` skips the restart, `--audit-each-batch` runs the audit after every phase
+and `--until hl` (or `iu1`) stops early. A measured run never uses these options.
+
+### 5. Our campaign: SF 10, 20, 50 and 100, five runs each
+
+```bash
+for N in 10 20 50 100; do python3 part2-tpcdi/scripts/gen_data.py --sf $N; done
+python3 part2-tpcdi/scripts/run_series.py --sf 10 20 50 100 --check      # checks the machine, runs nothing
+python3 part2-tpcdi/scripts/run_series.py --sf 10 20 50 100              # about 70 minutes
+```
+
+`run_series.py` runs `run_pipeline.py` five times per SF, one after the other. It refuses to start if
+another container is running, if the disk has less than 20 GB free, or, on WSL2, if Windows has less than
+14 GB of free memory; it then says what to close. During the series it records the memory every 5 seconds.
+Do not use the computer during a series: at SF 100 the page cache of the virtual machine fills the memory
+given to WSL2, and Windows keeps only about 2 GB.
+
+The tables of a series go to `part2-tpcdi/results/series/<id>/`: `series.csv` (one row per run),
+`summary.csv` (median, minimum, maximum and spread per SF, on both clocks) and `memory.csv`. Our campaign
+is `series/20261203-012618` (3 December 2026). `run_series.py --summarize <folder>` rebuilds its tables
+from the runs' `summary.json` files.
+
+#### Expected time and disk use (Part II)
+
+Measured in our campaign. One run includes the clean start, the two clock measurements (2 minutes in all)
+and the audit.
+
+| SF | Generation | Raw files | Database | One run | E_H (median) |
+|---|---|---|---|---|---|
+| 10 | 14 s | 0.96 GiB | 0.63 GiB | 2.4 min | 13.2 s |
+| 20 | 20 s | 1.91 GiB | 1.28 GiB | 2.6 min | 23.4 s |
+| 50 | 38 s | 4.80 GiB | 3.23 GiB | 3.4 min | 58.3 s |
+| 100 | 83 s | 9.6 GiB | 6.44 GiB | 5.1 min | 145.3 s |
+
+The largest query uses 0.9, 2.1, 4.3 and 7.8 GiB at SF 10, 20, 50 and 100. At SF 100, WSL2 used up to
+10.6 GB, page cache excluded. The raw files and the databases of the four SFs take about 30 GB.
+
+### 6. Tests
+
+```bash
+python3 part2-tpcdi/scripts/timing.py --self-test              # the timing module, on a fake run
+python3 part2-tpcdi/scripts/test_cluster_c.py --sf 10          # cluster C: HL, IU1, IU2 against DIGen's audit values
+python3 part2-tpcdi/tests/test_cluster_b_pipeline.py --sf 10   # clusters A, B and C together on the SF 10 data
+python3 part2-tpcdi/tests/test_cluster_b_historical.py         # cluster B on synthetic data
+python3 part2-tpcdi/tests/test_cluster_b_incremental.py
+part2-tpcdi/tests/audit/run_tests.sh "docker exec -i infoh419-clickhouse clickhouse client --password infoh419"
+```
+
+They work in throwaway databases, take a few seconds each, and end with `SUCCESS` or `All tests passed`.
+The two tests with `--sf 10` need the SF 10 data (step 3).
+
+### Common problems (Part II)
+
+| Symptom | Cause and fix |
+|---|---|
+| `no *TPC-DI-Tool.zip in tools/` | Download the TPC-DI tools (step 1). |
+| `No DIGen output in data/tpcdi/sf10` | Run `gen_data.py --sf 10` first (step 3). |
+| `data/tpcdi/sf10 already exists` | The data set is already there. Delete the folder only to regenerate it. |
+| `run_series.py` prints `NOT STARTED` | It names the cause: stop the other containers, close applications, or free some disk. |
+| `docker: command not found` after Windows restarts | Docker Desktop did not start by itself: start it, then start ClickHouse again (step 2). |
+| A negative official E_I in `summary.json`, or a failed `gap_check` | The realtime clock of WSL2 stepped back during the phase. Use the values under `monotonic` (report, Section 6.4). |
+
+### Further documentation (Part II)
+
+- [`docs/benchmark-protocol-part2.md`](docs/benchmark-protocol-part2.md): what we measure and how, the scale
+  factors, the clock, the campaign and every decision.
+- [`docs/tpcdi-cluster-b.md`](docs/tpcdi-cluster-b.md), [`docs/tpcdi-cluster-b-incremental.md`](docs/tpcdi-cluster-b-incremental.md)
+  and [`docs/tpcdi-cluster-c.md`](docs/tpcdi-cluster-c.md): transformation notes of clusters B and C.
+- [`part2-tpcdi/scripts/audit/README.md`](part2-tpcdi/scripts/audit/README.md): the ported audit, validation
+  and visibility queries.
 
 ## Team conventions
 

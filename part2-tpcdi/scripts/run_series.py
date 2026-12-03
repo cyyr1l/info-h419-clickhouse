@@ -15,6 +15,7 @@ Before the first run it checks the machine, and stops if a check fails:
     other apps already hold the RAM, Windows starts paging, the desktop freezes and the times are
     no longer valid. The largest Windows processes are listed;
   - D: (WSL and Docker) has at least --min-disk-gb free;
+  outside WSL (no powershell.exe), the free RAM is not checked and the disk is the repository's;
   - the data of each SF exists (data/tpcdi/sf<SF>/).
 
 During the series a thread samples memory every 5 s: WSL used, ClickHouse's MemoryTracking, and
@@ -40,6 +41,7 @@ import argparse
 import csv
 import json
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -68,8 +70,13 @@ def ch(sql):
         return response.read().decode().strip()
 
 
+POWERSHELL = shutil.which("powershell.exe")     # only in WSL
+
+
 def powershell(command):
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-Command", command],
+    if not POWERSHELL:
+        return ""
+    result = subprocess.run([POWERSHELL, "-NoProfile", "-Command", command],
                             capture_output=True, text=True, timeout=60)
     return result.stdout.strip()
 
@@ -85,6 +92,9 @@ def windows_top_processes(n=8):
 
 
 def d_free_gb():
+    """Free space of D: in WSL (our WSL and Docker disks), else of the disk holding the repository."""
+    if not POWERSHELL:
+        return shutil.disk_usage(REPO).free / 1e9
     out = powershell("(Get-PSDrive D).Free")
     return int(out) / 1e9 if out.isdigit() else None
 
@@ -104,9 +114,10 @@ def checks(args):
         problems.append(f"Windows has only {free:.1f} GB of free RAM: close apps until at least "
                         f"{args.min_free_gb} GB are free. Largest processes:\n" + windows_top_processes())
     disk = d_free_gb()
-    print(f"  D: free: {disk:.1f} GB (minimum {args.min_disk_gb} GB)" if disk is not None else "  D: free: unknown")
+    drive = "D:" if POWERSHELL else "disk"
+    print(f"  {drive} free: {disk:.1f} GB (minimum {args.min_disk_gb} GB)" if disk is not None else f"  {drive} free: unknown")
     if disk is not None and disk < args.min_disk_gb:
-        problems.append(f"D: has only {disk:.1f} GB free")
+        problems.append(f"{drive} has only {disk:.1f} GB free")
     for sf in args.sf:
         if not (REPO / "data" / "tpcdi" / f"sf{sf}" / "Batch3").is_dir():
             problems.append(f"no data for SF {sf}: python3 part2-tpcdi/scripts/gen_data.py --sf {sf}")
