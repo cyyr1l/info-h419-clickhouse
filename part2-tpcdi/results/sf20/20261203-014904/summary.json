@@ -1,0 +1,55 @@
+{
+  "run_id": "20261203-014904",
+  "sf": 20,
+  "drift_factor_used": 1.099938,
+  "steps": 98,
+  "failed_steps": 0,
+  "CT0": "2026-12-03T00:50:08.562",
+  "CT1": "2026-12-03T00:50:34.286",
+  "CT2": "2026-12-03T00:50:35.122",
+  "CT3": "2026-12-03T00:50:38.473",
+  "EH": 25.8,
+  "EI1": 0.9,
+  "EI2": 3.4,
+  "pcr_problems": [],
+  "gap_check": [
+    {
+      "phase": "EH",
+      "official_s": 25.8,
+      "steps_and_gaps_s": 23.4,
+      "ok": false
+    },
+    {
+      "phase": "EI1",
+      "official_s": 0.9,
+      "steps_and_gaps_s": 3.22,
+      "ok": false
+    },
+    {
+      "phase": "EI2",
+      "official_s": 3.4,
+      "steps_and_gaps_s": 3.05,
+      "ok": true
+    }
+  ],
+  "RH": 32314854,
+  "RI1": 135595,
+  "RI2": 135594,
+  "TH": 1252513.721,
+  "TI1": 75.331,
+  "TI2": 75.33,
+  "TI1_unfloored": 150661.111,
+  "TI2_unfloored": 39880.588,
+  "TPC_DI_RPS": 9713,
+  "audit": {
+    "upto": 3,
+    "ok": 254,
+    "failed": 4,
+    "failed_tests": [
+      "FactWatches active watches (batch 1): Mismatch",
+      "FactWatches active watches (batch 2): Mismatch",
+      "FactWatches active watches (batch 3): Mismatch",
+      "FactWatches row count (batch 1): Mismatch"
+    ]
+  }
+}

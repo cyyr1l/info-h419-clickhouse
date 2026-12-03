@@ -1,0 +1,52 @@
+{
+  "run_id": "20261203-012845",
+  "sf": 10,
+  "drift_factor_used": 1.09993,
+  "steps": 98,
+  "failed_steps": 0,
+  "CT0": "2026-12-03T00:29:51.974",
+  "CT1": "2026-12-03T00:30:06.721",
+  "CT2": "2026-12-03T00:30:06.039",
+  "CT3": "2026-12-03T00:30:08.041",
+  "EH": 14.8,
+  "EI1": -0.6,
+  "EI2": 2.1,
+  "pcr_problems": [],
+  "gap_check": [
+    {
+      "phase": "EH",
+      "official_s": 14.8,
+      "steps_and_gaps_s": 13.42,
+      "ok": false
+    },
+    {
+      "phase": "EI1",
+      "official_s": -0.6,
+      "steps_and_gaps_s": 1.84,
+      "ok": false
+    },
+    {
+      "phase": "EI2",
+      "official_s": 2.1,
+      "steps_and_gaps_s": 1.82,
+      "ok": true
+    }
+  ],
+  "RH": 15980433,
+  "RI1": 67451,
+  "RI2": 67381,
+  "TH": 1079758.986,
+  "TI1": 37.473,
+  "TI2": 37.434,
+  "TI1_unfloored": -112418.333,
+  "TI2_unfloored": 32086.19,
+  "TPC_DI_RPS": 6357,
+  "audit": {
+    "upto": 3,
+    "ok": 257,
+    "failed": 1,
+    "failed_tests": [
+      "DimCustomer age range alerts (batch 2): Mismatch"
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "run_id": "20261203-015143",
+  "sf": 50,
+  "drift_factor_used": 1.099947,
+  "steps": 98,
+  "failed_steps": 0,
+  "CT0": "2026-12-03T00:52:50.205",
+  "CT1": "2026-12-03T00:53:45.320",
+  "CT2": "2026-12-03T00:53:51.863",
+  "CT3": "2026-12-03T00:53:58.733",
+  "EH": 55.2,
+  "EI1": 6.6,
+  "EI2": 6.9,
+  "pcr_problems": [],
+  "gap_check": [
+    {
+      "phase": "EH",
+      "official_s": 55.2,
+      "steps_and_gaps_s": 57.58,
+      "ok": false
+    },
+    {
+      "phase": "EI1",
+      "official_s": 6.6,
+      "steps_and_gaps_s": 5.91,
+      "ok": true
+    },
+    {
+      "phase": "EI2",
+      "official_s": 6.9,
+      "steps_and_gaps_s": 6.25,
+      "ok": true
+    }
+  ],
+  "RH": 80704451,
+  "RI1": 339139,
+  "RI2": 339137,
+  "TH": 1462037.156,
+  "TI1": 188.411,
+  "TI2": 188.409,
+  "TI1_unfloored": 51384.697,
+  "TI2_unfloored": 49150.29,
+  "TPC_DI_RPS": 16597,
+  "audit": {
+    "upto": 3,
+    "ok": 251,
+    "failed": 7,
+    "failed_tests": [
+      "DimCustomer age range alerts (batch 2): Mismatch",
+      "DimCustomer age range alerts (batch 3): Mismatch",
+      "DimCustomer row count (batch 1): Too few rows",
+      "FactWatches active watches (batch 1): Mismatch",
+      "FactWatches active watches (batch 2): Mismatch",
+      "FactWatches active watches (batch 3): Mismatch",
+      "FactWatches row count (batch 1): Mismatch"
+    ]
+  }
+}

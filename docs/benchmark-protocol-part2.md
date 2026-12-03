@@ -249,7 +249,7 @@ The spec only times phases. To see which steps dominate, the orchestrator also t
 ## 6. Output files
 For each run, the orchestrator writes these files to `part2-tpcdi/results/sf<SF>/<run_id>/`:
 - **`steps.csv`:** one row per step (section 4.2), with the columns `run_id, sf, phase, batch_id, step, target_table, query_id, start_ts, elapsed_s, elapsed_raw_s, read_rows, read_bytes, written_rows, written_bytes, peak_memory_bytes, status, error`. `elapsed_raw_s` is the monotonic value before the clock correction.
-- **`dimessages.csv`:** the whole DImessages table at the end of the run.
+- **`dimessages.csv`:** the whole DImessages table at the end of the run. Not committed: 24 MB per run at SF 10 and 93 MB at SF 100, mostly the 'No earnings for company' alerts. The audit results are in `audit.csv`.
 - **`audit.csv`:** the output of the audit query.
 - **`summary.json`:**
   - CT0–CT3, EH, EI1 and EI2;

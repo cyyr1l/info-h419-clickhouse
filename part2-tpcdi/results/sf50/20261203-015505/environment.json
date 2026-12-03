@@ -1,0 +1,51 @@
+{
+  "time": "2026-12-03T01:58:32",
+  "argv": [
+    "/home/baoanh/info-h419-clickhouse/part2-tpcdi/scripts/run_pipeline.py",
+    "--sf",
+    "50"
+  ],
+  "host": {
+    "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12600KF",
+    "logical_cpus": 16,
+    "memory_gib": 23.47,
+    "wsl": true,
+    "python": "3.12.3",
+    "clocksource": "tsc"
+  },
+  "docker": {
+    "server": "29.1.3",
+    "other_running_containers": []
+  },
+  "clickhouse": {
+    "version": "26.8.24.9",
+    "server_settings": {
+      "max_server_memory_usage": "20588383627",
+      "max_server_memory_usage_to_ram_ratio": "0.9"
+    }
+  },
+  "git": {
+    "commit": "24fd7d03c5171ed76438e0c23088190c5b8f9ec1",
+    "branch": "main",
+    "dirty": true
+  },
+  "drift": {
+    "before": {
+      "factor": 1.099931,
+      "seconds": 60.063,
+      "monotonic_s": 66.065158,
+      "source": "PowerShell [DateTimeOffset]::UtcNow",
+      "clocksource": "tsc",
+      "measured_at": "2026-12-03T01:56:10"
+    },
+    "after": {
+      "factor": 1.099948,
+      "seconds": 60.069,
+      "monotonic_s": 66.072793,
+      "source": "PowerShell [DateTimeOffset]::UtcNow",
+      "clocksource": "tsc",
+      "measured_at": "2026-12-03T01:58:31"
+    }
+  }
+}

@@ -63,3 +63,5 @@ desktop.ini
 # Keep the results folders: raw result CSVs ARE committed (they are small)
 !part1-tpcds/results/**/*.csv
 !part2-tpcdi/results/**/*.csv
+# DImessages exports are too large for git (24-93 MB per run): kept locally only
+part2-tpcdi/results/**/dimessages.csv
