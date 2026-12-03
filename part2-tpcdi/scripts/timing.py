@@ -19,10 +19,13 @@ What it records:
   drift factor, status and error, and from system.query_log, matched on the step's query_ids:
   rows and bytes read and written, peak memory.
 - Phases (section 4.1): CT0-CT3 are the MessageDateAndTime of the PCR rows in DImessages;
-  EH, EI1, EI2 rounded up to 0.1 s.
-- Metric (section 4.3): RH, RI1, RI2 from digen_report.txt, TH, TI1, TI2 and TPC_DI_RPS.
-- Check (section 4.2): per phase, the monotonic time between the ends of two consecutive phases
-  (corrected for drift) must match EH or EI within 1% or 1 s, whichever is larger.
+  EH, EI1, EI2 rounded up to 0.1 s (the spec's definition).
+- The same phases on the monotonic clock (summary 'monotonic'): the time between the ends of the
+  steps that wrote two consecutive PCRs, divided by the drift factor. These are the main values
+  (protocol, section 4.1): the realtime clock behind now64() can step back by seconds.
+- Metric (section 4.3): RH, RI1, RI2 from digen_report.txt, TH, TI1, TI2 and TPC_DI_RPS, from both.
+- Check (section 4.2): per phase, the monotonic time must match EH or EI within 1% or 1 s,
+  whichever is larger. A mismatch means that the realtime clock stepped during the phase.
 
 Self-test (needs the ClickHouse container): python3 part2-tpcdi/scripts/timing.py --self-test
 Standard library only.
@@ -241,13 +244,18 @@ class Run:
                 stats[r["query_id"]] = r
         return stats
 
-    def _gap_check(self, phases):
-        """Monotonic time between the ends of two consecutive phases vs EH/EI (protocol, section 4.2)."""
+    def monotonic_phase_times(self):
+        """EH, EI1, EI2 in s, unrounded: time between the ends of the steps that wrote two consecutive
+        PCRs, from perf_counter divided by the drift factor (protocol, section 4.1)."""
         ends = {st.batch_id: st.t1 for st in self.steps if st.pcr}   # end of the step that wrote the PCR
+        return {name: (ends[b] - ends[b - 1]) / self.factor()
+                for b, name in {1: "EH", 2: "EI1", 3: "EI2"}.items() if b in ends and b - 1 in ends}
+
+    def _gap_check(self, phases, monotonic):
+        """Monotonic phase times vs the official EH/EI (protocol, section 4.2)."""
         checks = []
-        for b, name in {1: "EH", 2: "EI1", 3: "EI2"}.items():
-            if name in phases and b in ends and b - 1 in ends:
-                measured = (ends[b] - ends[b - 1]) / self.factor()
+        for name, measured in monotonic.items():
+            if name in phases:
                 tolerance = max(0.01 * phases[name], 1.0)
                 checks.append({"phase": name, "official_s": phases[name], "steps_and_gaps_s": round(measured, 2),
                                "ok": abs(measured - phases[name]) <= tolerance + 0.1})   # + rounding to 0.1 s
@@ -275,12 +283,18 @@ class Run:
             phases, problems = self.phase_times()
             summary.update(phases)
             summary["pcr_problems"] = problems
-            summary["gap_check"] = self._gap_check(phases)
+            monotonic = self.monotonic_phase_times()
+            summary["gap_check"] = self._gap_check(phases, monotonic)
+            summary["monotonic"] = {k: round_up(v) for k, v in monotonic.items()}
             report = self.data_dir / "digen_report.txt"
             if report.is_file():
                 shutil.copy(report, self.dir / "digen_report.txt")
+                rows = digen_rows(report)
                 if all(k in phases for k in ("EH", "EI1", "EI2")):
-                    summary.update(metric(phases, digen_rows(report)))
+                    summary.update(metric(phases, rows))
+                if all(k in summary["monotonic"] for k in ("EH", "EI1", "EI2")):
+                    summary["monotonic"].update({k: v for k, v in metric(summary["monotonic"], rows).items()
+                                                 if k not in ("RH", "RI1", "RI2")})
             (self.dir / "dimessages.csv").write_text(
                 self.ch.query("SELECT * FROM DImessages ORDER BY MessageDateAndTime FORMAT CSVWithNames") + "\n")
         (self.dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
@@ -343,9 +357,15 @@ def self_test():
         check("CT0-CT3, EH, EI1, EI2", all(k in summary for k in ("CT0", "CT3", "EH", "EI1", "EI2")),
               f"EH {summary.get('EH')} EI1 {summary.get('EI1')} EI2 {summary.get('EI2')}")
         check("one PCR per batch", summary["pcr_problems"] == [])
-        check("gap check: steps + gaps = phase times", len(summary["gap_check"]) == 3 and all(c["ok"] for c in summary["gap_check"]),
-              str([(c["phase"], c["official_s"], c["steps_and_gaps_s"]) for c in summary["gap_check"]]))
-        check("metric from digen_report.txt", "TPC_DI_RPS" in summary, str(summary.get("TPC_DI_RPS")))
+        mono = summary.get("monotonic", {})
+        check("monotonic phase times", all(mono.get(k, 0) > 1.5 for k in ("EH", "EI1", "EI2")),     # each phase sleeps >= 2 s
+              f"EH {mono.get('EH')} EI1 {mono.get('EI1')} EI2 {mono.get('EI2')}")
+        bad = [c["phase"] for c in summary["gap_check"] if not c["ok"]]
+        check("gap check recorded for 3 phases", len(summary["gap_check"]) == 3,
+              str([(c["phase"], c["official_s"], c["steps_and_gaps_s"]) for c in summary["gap_check"]])
+              + (f" (realtime clock stepped during {', '.join(bad)})" if bad else ""))
+        check("metric from digen_report.txt", "TPC_DI_RPS" in summary and "TPC_DI_RPS" in mono,
+              f"{summary.get('TPC_DI_RPS')} official, {mono.get('TPC_DI_RPS')} monotonic")
         check("output files", all((run.dir / f).is_file() for f in
                                   ("steps.csv", "summary.json", "environment.json", "dimessages.csv")))
     finally:

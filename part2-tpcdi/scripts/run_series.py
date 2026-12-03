@@ -5,6 +5,7 @@ Usage (from the repository root, ClickHouse running):
   python3 part2-tpcdi/scripts/run_series.py --sf 10 20 50 100        # the campaign: 5 runs per SF
   python3 part2-tpcdi/scripts/run_series.py --sf 100 --runs 3        # 3 runs of SF 100
   python3 part2-tpcdi/scripts/run_series.py --sf 100 --check           # checks only, runs nothing
+  python3 part2-tpcdi/scripts/run_series.py --summarize part2-tpcdi/results/series/<id>   # tables again
 
 Before the first run it checks the machine, and stops if a check fails:
   - no other Docker container is running;
@@ -26,6 +27,12 @@ At the end it prints, per SF: EH, EI1, EI2 and TPC_DI_RPS of each run, the media
 as a share of their CPU time). A high share means that other processes competed for the CPU.
 It then drops the page cache of the Docker VM, so that Windows gets its memory back.
 
+Two sets of phase times (protocol, section 4.1): the monotonic ones (drift-corrected, the main
+values, columns *_mono) and the official ones from the PCR timestamps. summary.csv holds the
+median, min, max and spread of both, per SF. --summarize rebuilds series.csv and summary.csv from
+the runs' summary.json files; runs made before 3 Dec have no 'monotonic' block, so their monotonic
+times come from the gap check (the same interval, to 0.01 s).
+
 Standard library only.
 """
 
@@ -44,6 +51,10 @@ from datetime import datetime
 from pathlib import Path
 
 PART2 = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PART2 / "scripts"))
+import timing                     # noqa: E402  (round_up, metric)
+
+KEYS = ("EH", "EI1", "EI2", "TH", "TI1_unfloored", "TI2_unfloored", "TPC_DI_RPS")
 REPO = PART2.parent
 CONTAINER = "infoh419-clickhouse"
 URL = "http://127.0.0.1:8123/"
@@ -149,6 +160,19 @@ def cpu_wait_share(run_id):
     return wait / cpu if cpu else None
 
 
+def run_values(summary):
+    """Official (PCR) and monotonic phase times and metric of one run, from its summary.json."""
+    mono = dict(summary.get("monotonic") or {})
+    if "EH" not in mono:          # runs before 3 Dec: the gap check holds the same interval
+        mono = {c["phase"]: timing.round_up(c["steps_and_gaps_s"]) for c in summary.get("gap_check", [])}
+    if "TPC_DI_RPS" not in mono and all(k in mono for k in ("EH", "EI1", "EI2")) and "RH" in summary:
+        mono.update(timing.metric(mono, {1: summary["RH"], 2: summary["RI1"], 3: summary["RI2"]}))
+    values = {k: summary.get(k) for k in KEYS}
+    values.update({f"{k}_mono": mono.get(k) for k in KEYS})
+    values["gap_check_failed"] = sum(not c["ok"] for c in summary.get("gap_check", []))
+    return values
+
+
 def one_run(sf, log_path):
     command = [sys.executable, str(PART2 / "scripts" / "run_pipeline.py"), "--sf", str(sf)]
     start = time.time()
@@ -161,27 +185,72 @@ def one_run(sf, log_path):
         run_dir = Path(match.group(1).strip())
         summary = json.loads((run_dir / "summary.json").read_text())
         row.update(run_id=summary["run_id"], failed_steps=summary["failed_steps"])
-        for key in ("EH", "EI1", "EI2", "TPC_DI_RPS"):
-            row[key] = summary.get(key)
+        row.update(run_values(summary))
         failed = re.search(r"audit: (\d+) test\(s\) failed", text)
         row["audit_failed"] = int(failed.group(1)) if failed else (0 if "audit: all" in text else None)
         row["cpu_wait_share"] = round(cpu_wait_share(summary["run_id"]) or 0, 3)
     return row
 
 
+def statistics_rows(rows):
+    """Per SF, measure and clock: median, min, max, spread (max - min) / median in %."""
+    out = []
+    for sf in sorted({int(r["sf"]) for r in rows}):
+        runs = [r for r in rows if int(r["sf"]) == sf]
+        for key in KEYS:
+            for clock, column in (("monotonic", f"{key}_mono"), ("official", key)):
+                values = [float(r[column]) for r in runs if r.get(column) not in (None, "")]
+                if values:
+                    median = statistics.median(values)
+                    out.append({"sf": sf, "measure": key, "clock": clock, "runs": len(values), "median": median,
+                                "min": min(values), "max": max(values),
+                                "spread_pct": round((max(values) - min(values)) / median * 100, 1) if median else ""})
+    return out
+
+
 def report(rows):
-    print("\nSF   run  EH        EI1     EI2     TPC_DI_RPS  audit failed  CPU wait share")
-    for sf in sorted({r["sf"] for r in rows}):
-        runs = [r for r in rows if r["sf"] == sf]
-        for i, r in enumerate(runs, 1):
-            print(f"{sf:<4} {i:<4} {r.get('EH') or '-':<9} {r.get('EI1') or '-':<7} {r.get('EI2') or '-':<7} "
-                  f"{r.get('TPC_DI_RPS') or '-':<11} {r.get('audit_failed', '-')!s:<13} {r.get('cpu_wait_share', '-')}")
-        for key in ("EH", "EI1", "EI2", "TPC_DI_RPS"):
-            values = [r[key] for r in runs if isinstance(r.get(key), (int, float))]
-            if len(values) >= 2:
-                median = statistics.median(values)
-                spread = (max(values) - min(values)) / median * 100 if median else 0
-                print(f"     {key}: median {median}, min {min(values)}, max {max(values)}, spread {spread:.1f}%")
+    """Monotonic phase times (main values), then the official ones (PCR timestamps)."""
+    print("\nPhase times on the monotonic clock, drift-corrected (protocol 4.1: the main values)")
+    print("SF   run  EH        EI1     EI2     TPC_DI_RPS  | official EH  EI1    EI2    RPS     "
+          "gap check failed  audit failed  CPU wait share")
+    for sf in sorted({int(r["sf"]) for r in rows}):
+        for i, r in enumerate([r for r in rows if int(r["sf"]) == sf], 1):
+            g = lambda k: "-" if r.get(k) in (None, "") else r[k]
+            print(f"{sf:<4} {i:<4} {g('EH_mono')!s:<9} {g('EI1_mono')!s:<7} {g('EI2_mono')!s:<7} "
+                  f"{g('TPC_DI_RPS_mono')!s:<11} | {g('EH')!s:<12} {g('EI1')!s:<6} {g('EI2')!s:<6} "
+                  f"{g('TPC_DI_RPS')!s:<7} {g('gap_check_failed')!s:<17} {g('audit_failed')!s:<13} {g('cpu_wait_share')}")
+    stats = statistics_rows(rows)
+    for s in stats:
+        if s["measure"] in ("EH", "EI1", "EI2", "TPC_DI_RPS"):
+            print(f"  SF {s['sf']:<4} {s['measure']:<10} {s['clock']:<9}  median {s['median']:<9g} "
+                  f"min {s['min']:<9g} max {s['max']:<9g} spread {s['spread_pct']}%")
+    return stats
+
+
+def write_tables(out, rows):
+    """series.csv (one row per run) and summary.csv (statistics per SF) in the series folder."""
+    with (out / "series.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, sorted({k for r in rows for k in r}))
+        writer.writeheader()
+        writer.writerows(rows)
+    stats = report(rows)
+    with (out / "summary.csv").open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, ["sf", "measure", "clock", "runs", "median", "min", "max", "spread_pct"])
+        writer.writeheader()
+        writer.writerows(stats)
+
+
+def summarize(series_dir):
+    """Rebuild series.csv and summary.csv of an existing series from its runs' summary.json files."""
+    out = Path(series_dir).resolve()
+    rows = list(csv.DictReader((out / "series.csv").open()))
+    for row in rows:
+        if row.get("run_id"):
+            summary = json.loads((PART2 / "results" / f"sf{row['sf']}" / row["run_id"] / "summary.json").read_text())
+            row.update(run_values(summary))
+    write_tables(out, rows)
+    print(f"\nWritten: {out / 'series.csv'}, {out / 'summary.csv'}")
+    return 0
 
 
 def give_memory_back():
@@ -192,12 +261,17 @@ def give_memory_back():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--sf", type=int, nargs="+", required=True)
+    parser.add_argument("--sf", type=int, nargs="+")
     parser.add_argument("--runs", type=int, default=5, help="runs per SF (protocol 4.5: 5)")
     parser.add_argument("--min-free-gb", type=float, default=14, help="free Windows RAM needed to start")
     parser.add_argument("--min-disk-gb", type=float, default=20, help="free space on D: needed to start")
     parser.add_argument("--check", action="store_true", help="run the checks only")
+    parser.add_argument("--summarize", metavar="SERIES_DIR", help="rebuild the tables of an existing series, run nothing")
     args = parser.parse_args(argv)
+    if args.summarize:
+        return summarize(args.summarize)
+    if not args.sf:
+        parser.error("--sf is required")
 
     print("Checks:")
     problems = checks(args)
@@ -220,7 +294,8 @@ def main(argv=None):
                 print(f"{datetime.now():%H:%M:%S}  SF {sf}, run {i}/{args.runs} ...", flush=True)
                 row = one_run(sf, out / f"sf{sf}_run{i}.log")
                 rows.append(row)
-                print(f"           EH {row.get('EH')}  EI1 {row.get('EI1')}  EI2 {row.get('EI2')}  "
+                print(f"           EH {row.get('EH_mono')}  EI1 {row.get('EI1_mono')}  EI2 {row.get('EI2_mono')}  "
+                      f"(official {row.get('EH')} / {row.get('EI1')} / {row.get('EI2')})  "
                       f"exit {row['exit']}  audit failed {row.get('audit_failed')}", flush=True)
                 if row["exit"] != 0:
                     print(f"run failed, series stopped: see {out / row['log']}")
@@ -228,13 +303,9 @@ def main(argv=None):
     finally:
         sampler.stop_event.set()
         sampler.join(timeout=10)
-        if rows:
-            with (out / "series.csv").open("w", newline="") as handle:
-                writer = csv.DictWriter(handle, sorted({k for r in rows for k in r}))
-                writer.writeheader()
-                writer.writerows(rows)
         give_memory_back()
-    report(rows)
+        if rows:
+            write_tables(out, rows)
     print(f"\nPeak memory: WSL {sampler.peak_wsl:.1f} GB, ClickHouse {sampler.peak_ch:.1f} GiB. "
           f"Lowest Windows free RAM: {sampler.min_windows if sampler.min_windows is None else round(sampler.min_windows, 1)} GB")
     print(f"Series folder: {out}")

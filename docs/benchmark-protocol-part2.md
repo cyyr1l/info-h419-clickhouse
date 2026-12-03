@@ -24,7 +24,7 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
 - All four clocksources drift, so the cause is outside the VM (the Hyper-V time base; a BIOS clock setting is only a guess). It cannot be fixed from WSL. We keep `tsc`, the fastest to read.
 - `CLOCK_REALTIME` is pulled back to Windows time by Hyper-V time sync: over one minute it moved 55.73 s while Windows moved 55.74 s. The pull-back happens in steps, though. Once, right after a clocksource switch, it fell 1.9 s behind within 5 s.
 - **Consequences:**
-  - The official phase times (section 4.1) come from ClickHouse timestamps (`now64()`, which reads the realtime clock). So they follow Windows time, up to the size of one step.
+  - The official phase times (section 4.1) come from ClickHouse timestamps (`now64()`, which reads the realtime clock). So they follow Windows time, up to the size of one step. On 3 Dec the steps were 2.72 s, so the main phase times come from the monotonic clock instead (section 4.1).
   - Our step durations (section 4.2) use `time.perf_counter()`, which is monotonic and never steps, divided by the drift factor. The run script measures this factor against the Windows clock before and after every run (60 s each) and stores both values in `environment.json`.
   - ClickHouse's `query_duration_ms` is monotonic as well. Divide it by the same factor before comparing it with wall times.
 - **1 Dec: the drift has gone.** Windows had updated itself to 11 Pro 26H2 (build 26300.9974; Part I ran on 25H2, build 26200), last restarted on 29 Nov.
@@ -33,6 +33,13 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
   - ClickHouse's memory limit is dynamic (`memory_worker_dynamic_hard_limit = 1`): 18.9 GiB on 1 Dec, 19.3 GiB on 24 Oct.
 - **2 Dec: the drift is back** after a restart of the machine (same Windows build). The runs of the day measured 1.075 and 1.071 (SF 10), then 1.071 and 1.089 (SF 100), before and after each run.
   - So the drift depends on the boot, not on the Windows version. Measuring the factor in every run is required, not optional.
+- **3 Dec (campaign night): the realtime clock steps by 2.72 s.**
+  - The factor was 1.0999 in all 40 measurements of the campaign, within ±0.00004 over 65 minutes.
+  - We compared the start times of consecutive steps (realtime) with their durations (`perf_counter`). The realtime clock is pulled back by exactly 2.72 s every 13 to 34 s.
+  - A phase time read from two `now64()` timestamps is therefore off by up to one step. EI1 came out as −0.6 s and −0.8 s in two SF 10 runs, and 16 of the 60 phase checks of section 4.2 failed.
+  - Long phases average the steps out: at SF 100 the median EH is 146.1 s official and 145.3 s monotonic.
+  - Decision: the main phase times come from the monotonic clock (section 4.1).
+  - After the next restart (3 Dec, 11:20) the factor was 1.068: it changes with every boot.
 
 ## 2. Scale factors
 - **DIGen:** `java -jar DIGen.jar -sf <SF> -o data/tpcdi/sf<SF>`, with SF ≥ 3. It writes `Batch1/`, `Batch2/`, `Batch3/` and `digen_report.txt`.
@@ -160,7 +167,13 @@ PCR is the phase completion record that the batch validation query writes into D
 ## 4. Timing
 ### 4.1 Official phase times (§7.5)
 - **CT of a phase:** the `MessageDateAndTime` of its PCR row in DImessages (MessageType 'PCR', the BatchID of the phase). The batch validation query writes this row at the end of the phase (Appendix B), and its own run time is part of the phase (§7.4.2).
-- **EH = CT1 − CT0, EI1 = CT2 − CT1 and EI2 = CT3 − CT2**, in seconds, reported to 0.1 s and rounded up (§7.1.1).
+- **EH = CT1 − CT0, EI1 = CT2 − CT1 and EI2 = CT3 − CT2**, in seconds, reported to 0.1 s and rounded up (§7.1.1). These are the official values.
+- **Main values: the monotonic phase times** (decided 3 Dec).
+  - The orchestrator measures the same interval: from the end of the step that wrote the previous phase's PCR to the end of the step that wrote this phase's PCR.
+  - It uses `time.perf_counter()` divided by the drift factor (section 1.1), reported to 0.1 s and rounded up.
+  - The metric of section 4.3 is computed from these times. The official values and their metric are kept next to them, in `summary.json` and in the report.
+  - Reason: the realtime clock behind `now64()` steps back by up to 2.72 s (section 1.1). That made some official EI values negative.
+  - The two intervals differ only by the time between `now64()` inside the validation query and the return of that query to Python, a few milliseconds.
 - **Precision:** in ClickHouse, the spec's `CURRENT_TIMESTAMP` is a `DateTime`, which only has 1-second resolution (checked on 26.8). So `MessageDateAndTime` is a `DateTime64(3)` and the ported queries use `now64(3)` (④, who also writes the DImessages DDL).
 - **BatchID of the PCR:** Appendix B takes `max(BatchID)` from DImessages as the BatchID of the phase. A phase that logged no alert would therefore get the BatchID of the previous phase. To avoid this, the orchestrator writes a 'Status' message with the new BatchID at the start of each phase. 'Status' is one of the message types the spec defines (§3.2.8).
 - **What the audit checks in DImessages:**
@@ -177,16 +190,17 @@ The spec only times phases. To see which steps dominate, the orchestrator also t
   - duration (monotonic, divided by the drift factor of section 1.1);
   - status;
   - from `system.query_log`, matched on `query_id`: rows and bytes read and written, and peak memory.
-- **Check:** per phase, the step times plus the gaps between steps must add up to EH or EI, within 1% or 1 s, whichever is larger. A larger gap means a clock or orchestrator problem.
+- **Check:** per phase, the step times plus the gaps between steps (the monotonic phase time) must match the official EH or EI, within 1% or 1 s, whichever is larger. A larger difference means that the realtime clock stepped during the phase (section 1.1), or an orchestrator problem.
 - **Implementation:** `part2-tpcdi/scripts/timing.py` (②). The orchestrator imports it. It implements section 1.1, sections 4.1 to 4.3 and the output files of section 6, except `audit.csv`.
   - `Run.measure_drift("before"/"after")` measures the drift factor for 60 s each.
   - `with run.step(phase, batch_id, step, target_table) as st:` times one step.
     - **Every query of the step must carry `query_id=st.query_id()`**, so that its `query_log` row can be found.
     - The validation step that writes a PCR is marked with `pcr=True`.
-  - `run.finish()` writes `steps.csv`, `summary.json` (CT0–CT3, EH, EI1, EI2, the metric and the gap check), `environment.json`, `dimessages.csv` and a copy of `digen_report.txt`.
-  - `python3 part2-tpcdi/scripts/timing.py --self-test` runs a fake 4-phase run on a throwaway database and checks every output (10 checks, all pass on 17 Nov).
+  - `run.finish()` writes `steps.csv`, `summary.json` (CT0–CT3, EH, EI1, EI2, the metric, the gap check, and the monotonic phase times with their metric under `monotonic`), `environment.json`, `dimessages.csv` and a copy of `digen_report.txt`.
+  - `python3 part2-tpcdi/scripts/timing.py --self-test` runs a fake 4-phase run on a throwaway database and checks every output (11 checks, all pass on 3 Dec). The gap check is recorded but does not fail the test, because a clock step can make it fail.
 
 ### 4.3 Metric (§7.5–7.6)
+- **Phase times:** the monotonic ones (section 4.1). The same formulas applied to the official phase times give the official metric, reported next to it.
 - **Rows:** RH, RI1 and RI2 are the row counts of Batch1, Batch2 and Batch3 in `digen_report.txt` (§7.5.2.2, §7.5.3.2).
 - **Throughputs:** TH = RH / EH, TI1 = RI1 / max(EI1, 1800) and TI2 = RI2 / max(EI2, 1800) (§7.5).
 - **TPC_DI_RPS = trunc( √(TH × min(TI1, TI2)) ):** the geometric mean of TH and the slower incremental throughput (§7.6.1).
@@ -238,6 +252,23 @@ The spec only times phases. To see which steps dominate, the orchestrator also t
     - stg_WatchHistory (1.33 GiB): 27.3, 11.8 and 17.2 s.
   - Likely cause: the cold reset empties the VM's page cache, but not Windows' cache of the virtual disk file. Windows has only about 2 GB free during a run, so how much of a file comes from RAM and how much from the SSD varies from run to run.
   - All 9 audit failures of each run come from the data (section 2).
+- **Campaign (3 Dec, 01:26–02:35, series `20261203-012618`, results in cc7bf3a).**
+  - All 20 runs completed. The audit failures were 1, 4, 7 and 9 at SF 10, 20, 50 and 100, all from the data (section 2).
+  - Peak memory: WSL 10.6 GB, ClickHouse 7.8 GiB. Windows free RAM fell to 1.1 GB.
+  - Median [min–max] of 5 runs, monotonic phase times (section 4.1), with the official values for comparison:
+
+  | SF | EH (s) | EI1 (s) | EI2 (s) | TPC_DI_RPS | Official EH (s) | Official TPC_DI_RPS |
+  |---|---|---|---|---|---|---|
+  | 10 | 13.2 [13.0–13.5] | 1.8 [1.8–1.9] | 1.8 [1.7–1.9] | 6,731 [6,656–6,783] | 14.5 [11.6–14.8] | 6,423 [6,357–7,181] |
+  | 20 | 23.4 [23.3–24.1] | 2.9 [2.9–3.3] | 2.9 [2.9–3.1] | 10,199 [10,050–10,221] | 23.2 [22.9–25.8] | 10,243 [9,713–10,310] |
+  | 50 | 58.3 [56.6–67.5] | 6.1 [5.8–6.6] | 6.2 [5.7–6.8] | 16,149 [15,008–16,390] | 58.7 [55.2–68.7] | 16,094 [14,877–16,597] |
+  | 100 | 145.3 [134.3–180.0] | 12.6 [11.5–35.7] | 11.1 [10.9–11.2] | 20,414 [18,341–21,233] | 146.1 [134.1–178.7] | 20,358 [18,407–21,249] |
+
+  - The tables are in `results/series/20261203-012618/`: `series.csv` (one row per run) and `summary.csv` (per SF, both clocks). `run_series.py --summarize <folder>` rebuilds them.
+  - At SF 10 and 20 the monotonic EH spread is under 4 %. The official EH spread of 22 % at SF 10 comes from the clock steps.
+  - The larger spreads come from reading files from the disk, as in the variability check:
+    - SF 50, run 2: loading `stg_WatchHistory` took 10.7 s, against 1.9 s in the other runs.
+    - SF 100, runs 2 and 3: IU1 took 35.7 s and 23.8 s, against about 12 s. One step, `cluster_b_prepare_incremental.sql`, took 22.7 s and 8.4 s, against 2.5 s. Its queries waited on disk reads (for example `_bi_prospect_seed`: 40.9 s of disk read time across threads, for 565 MiB) while ClickHouse held 0.4 GiB and Windows had 1.5 to 1.7 GB of free RAM.
 
 ## 5. Settings and failures
 - **Settings:** one settings profile for the whole DI application, the same for every SF and every run, and versioned in git.
@@ -252,7 +283,7 @@ For each run, the orchestrator writes these files to `part2-tpcdi/results/sf<SF>
 - **`dimessages.csv`:** the whole DImessages table at the end of the run. Not committed: 24 MB per run at SF 10 and 93 MB at SF 100, mostly the 'No earnings for company' alerts. The audit results are in `audit.csv`.
 - **`audit.csv`:** the output of the audit query.
 - **`summary.json`:**
-  - CT0–CT3, EH, EI1 and EI2;
+  - CT0–CT3, EH, EI1 and EI2 (official), and under `monotonic` the main phase times with their throughputs and metric (section 4.1);
   - RH, RI1 and RI2;
   - TH, TI1, TI2 and TPC_DI_RPS, plus the unfloored throughputs;
   - the audit result (number of tests OK and failed).
@@ -271,6 +302,7 @@ Charts are generated from these files by scripts only (④).
 - **Audit failures caused by the data:** a valid run passes every audit test (§7.2.6.7), but the generated data makes some tests fail whatever the implementation (section 2):
   - 'DimCustomer age range alerts': DIGen's DOB counters of Batch2 and Batch3 (SF 10, 50 and 100);
   - 'DimCustomer row count', 'FactWatches row count' and 'FactWatches active watches' at SF 100.
+- **Phase times:** the main values come from the monotonic clock corrected for drift, not from the PCR timestamps of §7.5, because the realtime clock steps (sections 1.1 and 4.1). The official values are reported next to them.
 - **Our additions:** step timing, the clock correction of step times, the unfloored throughputs and 5 runs per SF.
 - **Single machine:** the orchestrator, ClickHouse and the Staging Area all run on one machine.
 
@@ -293,6 +325,7 @@ Proposed in this protocol:
 10. **Repetitions:** 5 runs per SF (2 Dec; 3 before the variability check), all SFs in one session, reported as the median with min and max (section 4.5).
 11. **DimTrade BatchID** (29 Nov): the batch of the latest change, as the audit requires (section 7).
 12. **Reference SF** (1 Dec): SF 100, series SF 10, 20, 50, 100 (section 2).
+13. **Main phase times** (3 Dec): the monotonic, drift-corrected phase times. The official values from the PCR timestamps are reported next to them (sections 1.1 and 4.1).
 
 ## 9. Sources
 - TPC-DI Standard Specification, revision 1.1.0, November 2014. TPC now lists TPC-DI among its obsolete workloads.
