@@ -332,28 +332,263 @@ each of the three batches, at SF-3 and SF-10.
 
 \subsubsection{Cluster D: FactWatches, FactMarketHistory}
 % Writer: Paula (role 4).
-\todo{cluster D}
-% Source to target mapping and the rules that needed care.
+Cluster~D loads the two fact tables about the market: the daily prices of
+every security (\code{FactMarketHistory}, \S4.5.11) and the securities
+that customers follow (\code{FactWatches}, \S4.5.12). It reads two source
+files, \path{DailyMarket.txt} and \path{WatchHistory.txt}, and looks up
+dimensions of the other clusters: \code{DimDate}, \code{DimSecurity},
+\code{DimCompany} and \code{Financial} (cluster~A), and \code{DimCustomer}
+(cluster~B). It therefore runs after clusters~A and~B in every phase.
+As in cluster~C, each file is first loaded as is into a staging table, and
+one \code{INSERT ... SELECT} per target table builds the data warehouse.
+Table~\ref{tab:cluster-d-mapping} gives the mapping of the Historical
+Load.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Source to target mapping of cluster~D in the Historical Load (Batch1).}
+\label{tab:cluster-d-mapping}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm} L}
+\toprule
+\textbf{Target column(s)} & \textbf{Source and rule} \\
+\midrule
+\multicolumn{2}{l}{\textbf{\code{FactMarketHistory}}: one row per \path{DailyMarket.txt} row (\S4.5.11)} \\
+\code{ClosePrice}, \code{DayHigh}, \code{DayLow}, \code{Volume}
+  & Copied from \code{DM\_CLOSE}, \code{DM\_HIGH}, \code{DM\_LOW}, \code{DM\_VOL}. \\
+\code{SK\_SecurityID}, \code{SK\_CompanyID}
+  & The \code{DimSecurity} version of \code{DM\_S\_SYMB} valid on \code{DM\_DATE}, and its \code{SK\_CompanyID}. \\
+\code{SK\_DateID}
+  & \code{DimDate} row of \code{DM\_DATE}. \\
+\code{FiftyTwoWeekHigh}, \code{SK\_FiftyTwoWeekHighDate}
+  & Highest \code{DM\_HIGH} of the security in the year up to \code{DM\_DATE}, and the earliest date it was reached. \\
+\code{FiftyTwoWeekLow}, \code{SK\_FiftyTwoWeekLowDate}
+  & Lowest \code{DM\_LOW} in the same year, and the earliest date it was reached. \\
+\code{PERatio}
+  & \code{DM\_CLOSE} divided by the sum of \code{FI\_BASIC\_EPS} of the company over the four quarters before the quarter of \code{DM\_DATE}; \code{NULL} when there are no earnings. \\
+\code{Yield}
+  & \code{Dividend} of the \code{DimSecurity} row divided by \code{DM\_CLOSE}, times 100. \\
+\midrule
+\multicolumn{2}{l}{\textbf{\code{FactWatches}}: one row per customer and security with an \code{ACTV} record (\S4.5.12)} \\
+\code{SK\_CustomerID}, \code{SK\_SecurityID}
+  & The \code{DimCustomer} version of \code{W\_C\_ID} and the \code{DimSecurity} version of \code{W\_S\_SYMB} valid on the date of the \code{ACTV} record. \\
+\code{SK\_DateID\_DatePlaced}
+  & \code{DimDate} row of the date of the \code{ACTV} record. \\
+\code{SK\_DateID\_DateRemoved}
+  & \code{DimDate} row of the date of the \code{CNCL} record; \code{NULL} while the watch is active. \\
+\midrule
+\code{BatchID} (both tables) & 1. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+For every \code{FactMarketHistory} row without earnings, an alert `No
+earnings for company' goes to \code{DImessages}, with the symbol of the
+security in \code{MessageData}.
+
+Most of the work in this cluster went into the 52-week high and low. For
+each daily row, we need the highest price of the security in the year
+before, and the date on which it was reached. A window function partitioned
+by symbol and ordered by date does this in one pass, but its frame has a
+fixed size, while a year has 365 or 366 days. We therefore compute the
+window twice, over 365 and over 366 days, and keep the second one when the
+year contains a 29~February. To get the date at the same time as the price,
+the window takes the maximum of the pair (price, $-$date): the highest price
+comes first, and among equal prices the earliest date wins. The low uses
+the minimum of (price, date) in the same way.
+
+The PE ratio needs the earnings of the last four quarters. \code{Financial}
+is keyed by \code{SK\_CompanyID}, which changes with every version of
+\code{DimCompany}, so we group the quarters by the natural key
+\code{CompanyID} instead. Each \code{Financial} row then counts for the four
+quarters that follow it, which gives the sum of the last four quarters for
+every quarter in a single \code{GROUP BY}. The daily row is then joined to
+the sum of its own quarter.
+
+The joins of \code{FactMarketHistory} also needed a setting. At SF-100, the
+optimizer chose to build its hash tables from the 54~million daily rows
+instead of from the much smaller dimensions. The query then took 257\,s and
+18.3\,GiB of memory. With \code{query\_plan\_join\_swap\_table = false}, which
+keeps the daily rows on the probe side of the joins, it took 44\,s and
+5.8\,GiB in the same test (Section~\ref{sec:repetitions}).
+
+\code{FactWatches} is simpler. \path{WatchHistory.txt} has one record per
+action, so we group them by customer and symbol: the first \code{ACTV}
+record gives the date placed, and a \code{CNCL} record, if there is one,
+gives the date removed. The keys are taken from the versions of
+\code{DimCustomer} and \code{DimSecurity} that are valid on the date
+placed. When no version of the security is valid on that date, the watch
+cannot be loaded, which is the cause of the \code{FactWatches} audit
+failures (Section~\ref{sec:validation}).
+
+In both tables, dates use \code{Date32}, because ClickHouse's \code{Date}
+starts in 1970 and TPC-DI dates go back to 1950.
+
+In the Incremental Updates (\S4.6.10--4.6.11), both files start with a
+\code{CDC\_FLAG} and a \code{CDC\_DSN}, and the flag is always `I'. The
+rules that changed are the following.
+
+\textbf{\code{FactMarketHistory}.} The 52-week high and low of a new daily
+row still need the prices of the year before, which are in earlier
+batches. The staging table \code{stg\_DailyMarket} is therefore not emptied
+between batches: each batch appends its rows with its BatchID. The window
+is computed over the rows from 366~days before the first date of the
+batch, and only the rows of the current batch are written. This is why the
+incremental step reads far more rows than it writes
+(Section~\ref{sec:steptimes}).
+
+\textbf{\code{FactWatches}.} A new watch is loaded as in the Historical
+Load. A cancel of a watch placed in an earlier batch has to close the
+existing row. We do this without \code{UPDATE}: \code{FactWatches} is a
+\code{ReplacingMergeTree} keyed by (\code{SK\_CustomerID},
+\code{SK\_SecurityID}), so we write the watch again with its date removed
+and the new BatchID (\S4.6.11.4), and the new row replaces the old one.
+Readers use \code{FINAL}. The existing watch is found through the natural
+keys \code{CustomerID} and \code{Symbol}, not through the current
+surrogate keys, because the customer may have a new version since the
+watch was placed, while the watch keeps its original keys.
+
+At SF-10, all 22 audit checks of cluster~D pass. \code{FactMarketHistory}
+gets 5{,}270{,}304 rows in Batch1 and 7{,}360 in each incremental batch,
+and \code{FactWatches} gets 2{,}401{,}709 watches in Batch1 and 5{,}518 in
+each incremental batch, as in DIGen's audit files. The
+\code{FactMarketHistory} checks also pass at every other SF.
 
 % =====================================================================
 \section{Validation}
 \label{sec:validation}
 % Writer: Paula (role 4).
 
+TPC-DI validates the data warehouse at three moments: at the end of
+every phase, with the batch validation query; during the incremental
+phases, with the data visibility queries; and at the end of the run, with
+the automated audit. All three are SQL queries from the appendices of the
+specification, which we ported to ClickHouse
+(Appendix~\ref{app:sql} lists the changes). They all write to or read from
+\code{DImessages}, the table where the DI application logs what it does.
+
 \subsection{Batch Validation and DImessages}
-\todo{batch validation, alerts and status messages}
-% The batch validation query at the end of each phase (\S7.4) and the
-% phase completion record; alerts and status messages.
+\code{DImessages} holds four kinds of messages. At the start of each
+phase, the orchestrator writes a `Status' message with the BatchID of the
+new phase. During the phase, some transformations write an `Alert' for
+each source record that breaks a rule of the specification: an invalid
+customer tier or a date of birth out of range in \code{DimCustomer}, an
+invalid commission or fee in \code{DimTrade}, an invalid S\&P rating in
+\code{DimCompany}, and a company without earnings in
+\code{FactMarketHistory}. The audit later counts some of these alerts by
+their exact text and compares them with DIGen's audit files, so the texts
+have to be exactly the ones of the specification.
+
+At the end of each phase, the batch validation query (Appendix~B of the
+specification) writes 24 `Validation' messages: the row count of each of
+the 18 data warehouse tables, the row count of the four fact tables after
+joining them to their dimensions, and two numbers that the audit needs
+later, the inactive customers and the inactive watches. Right after, it
+writes the phase completion record (PCR), whose timestamp ends the phase
+(Section~\ref{sec:timing}). We also run it once before the Historical
+Load, on the empty warehouse, because the audit expects a batch~0 in
+which every table is still empty.
+
+Two details of the port matter here. First, the audit pairs each row
+count with its joined row count through their identical timestamps, and
+\code{now64(3)} only stays constant within one statement, so the 24
+messages have to be written by a single \code{INSERT}. Second, the query
+takes the current BatchID from \code{max(BatchID)} in \code{DImessages}.
+This is why the orchestrator writes the `Status' message first: otherwise,
+a phase that had not logged anything yet would get the BatchID of the
+previous one.
+
+The audit checks that all of this worked: \code{DImessages} must hold four
+PCRs, a full set of 24 validation messages for every batch, messages from
+every table, and only zeros in batch~0. These tests pass in every run.
 
 \subsection{Data Visibility}
-\todo{data visibility queries}
-% The data visibility queries during the incremental phases (\S7.3), what
-% the audit checks on them, and why we read with final = 1.
+The specification also checks that the warehouse stays consistent while
+it is being updated. From the start of IU1 to the end of IU2, a separate
+thread runs the two data visibility queries (Appendix~C of the
+specification) in its own ClickHouse session: query~1 once, then query~2
+right after it and again every 60\,s. Query~1 counts the rows of every
+table and joins the fact tables to their dimensions, while query~2 only
+counts rows. Both write their results to \code{DImessages}, and query~1
+runs one last time at the start of the audit. The audit then checks two
+things for every table: that its row count never decreases from one
+snapshot to the next, and that the fact tables have the same number of
+rows with and without the join, so that no fact row is visible before the
+dimension rows it points to.
+
+ClickHouse has no multi-statement transactions, so the rows of a large
+\code{INSERT} become visible part by part (Section~\ref{sec:deviations}).
+This is not a problem for the visibility tests, because the clusters load
+the dimensions before the facts that use them. The real difficulty is
+\code{DimTrade}, a \code{ReplacingMergeTree} table: an updated trade is
+written as a new version, and the old one only disappears when ClickHouse
+merges the table's parts in the background. A plain \code{count()} would
+count both versions, and the count would then drop after the merge, which
+breaks the first test. All our validation and visibility queries
+therefore read with \code{SETTINGS final = 1}, which removes the old
+versions before counting.
+
+The 22 visibility checks pass in every run. They are, however, a weaker
+test than the specification intends. Our incremental phases last at most
+47\,s together, less than the 60\,s period, so query~2 only ran once per
+run, right after query~1 at the start of IU1. Each run therefore has
+three snapshots: two at the start of IU1 and one at the start of the
+audit.
 
 \subsection{Audit Results}
-\todo{audit results per SF}
-% Output of the audit query for each SF: number of tests, all "OK" or the
-% failing tests with their explanation.
+After IU2, the orchestrator loads DIGen's audit files into the
+\code{Audit} table and runs the audit query (Appendix~A of the
+specification). It returns 258 checks per run, because many of its 130
+tests are repeated for every batch or every table. Before the campaign,
+we compared our port with the original query on 80 random databases with
+injected errors, running the original on DuckDB and our port on
+ClickHouse: every test gave the same result. Table~\ref{tab:audit} gives
+the audit results of the campaign. They are the same in the five runs of
+each SF.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Audit results per SF, identical in the five runs. All the
+failures come from the generated data (Section~\ref{sec:deviations}).}
+\label{tab:audit}
+\begin{tabularx}{\textwidth}{r r L}
+\toprule
+\textbf{SF} & \textbf{Passed} & \textbf{Failed checks (batches)} \\
+\midrule
+10  & 257/258 & \code{DimCustomer} age range alerts (2) \\
+20  & 254/258 & \code{FactWatches} active watches (1--3), \code{FactWatches} row count (1) \\
+50  & 251/258 & \code{DimCustomer} age range alerts (2--3), \code{DimCustomer} row count (1), \code{FactWatches} active watches (1--3), \code{FactWatches} row count (1) \\
+100 & 249/258 & \code{DimCustomer} age range alerts (2--3), \code{DimCustomer} row count (1), \code{FactWatches} active watches (1--3), \code{FactWatches} row count (1--3) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+We looked at every failure, and all of them come from the data that DIGen
+generates, not from our implementation. There are three causes.
+
+The age range alerts compare the number of `DOB out of range' alerts with
+a counter in DIGen's audit files. This counter also includes birth dates
+up to about 14~months after the limit of \S4.6.4.5 (the Batch Date minus
+100~years), so it expects more alerts than there are invalid birth dates
+in the data. This only happens in the incremental batches.
+
+The \code{DimCustomer} row count fails at SF-50 and SF-100 because one
+customer at SF-50 and two at SF-100 have two actions on the same day. The
+audit also requires one version per customer and day, so we merge them,
+and the table ends up just below the minimum that DIGen's files give.
+
+The \code{FactWatches} failures come from cluster~D. Some watches are
+placed before the first FINWIRE record of their security: 22 at SF-20,
+991 at SF-50 and 11{,}648 at SF-100. At SF-100, another 623 are on
+securities that never appear in the FINWIRE files. On those dates there
+is no version of \code{DimSecurity} for the watch to point to, so the
+watch cannot be loaded, and the table ends up with fewer rows and fewer
+active watches than DIGen counts. We tried giving these watches the first
+version of their security instead. This did not fix any of the count tests,
+and it made the test `FactWatches SK\_SecurityID' fail at SF-100, because
+that test only accepts the version that is valid on the date of the watch.
+We therefore removed it, and the watches stay out of the table.
 
 % =====================================================================
 \section{Benchmark Setup and Methodology}
@@ -719,14 +954,193 @@ run:
 % Bao Anh (role 2) for the metric (Section 7.4).
 
 \subsection{Phase Times per Scale Factor}
-\todo{chart and table of the phase times}
-% E_H, E_I1, E_I2 per SF.
+\label{sec:phasetimes}
+Figure~\ref{fig:phase-times} and Table~\ref{tab:phase-times} show the
+phase times for each SF. Each value is the median of the five runs,
+measured with the monotonic clock (Section~\ref{sec:timing}), and the
+whiskers in the figure go from the fastest to the slowest run.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_phase_times.pdf}
+\caption{Phase times per SF: median of five runs, with the minimum and
+maximum. Left: Historical Load ($E_H$). Right: the two incremental phases
+($E_{I1}$, $E_{I2}$), on their own scale.}
+\label{fig:phase-times}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Phase times per SF in seconds: median of five runs, with the
+minimum and maximum. Monotonic clock.}
+\label{tab:phase-times}
+\begin{tabular}{rrrr}
+\toprule
+\textbf{SF} & \textbf{$E_H$ [min--max]} & \textbf{$E_{I1}$ [min--max]} & \textbf{$E_{I2}$ [min--max]} \\
+\midrule
+10  &  13.2 [13.0--13.5]  &  1.8 [1.8--1.9]   &  1.8 [1.7--1.9] \\
+20  &  23.4 [23.3--24.1]  &  2.9 [2.9--3.3]   &  2.9 [2.9--3.1] \\
+50  &  58.3 [56.6--67.5]  &  6.1 [5.8--6.6]   &  6.2 [5.7--6.8] \\
+100 & 145.3 [134.3--180.0] & 12.6 [11.5--35.7] & 11.1 [10.9--11.2] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Most of the time goes into the Historical Load. At every SF, $E_H$ is
+between 7 and 13 times longer than each incremental phase. This is less
+than one might expect, since Batch1 has about 240 times more rows than
+Batch2 or Batch3 (Table~\ref{tab:sf}). In other words, the incremental
+phases handle far fewer rows per second. We look at why in
+Section~\ref{sec:steptimes}.
+
+The incremental phases are nowhere near the 3600\,s limit of
+\S7.2.1.1.1. The slowest one in the whole campaign took 35.7\,s, under
+1\,\% of the limit, so every run meets this requirement.
+
+The runs at SF-10 and SF-20 are very stable: $E_H$ changes by less than
+4\,\% between runs. At SF-50 the spread grows to 19\,\%, and at SF-100
+to 31\,\%. As Section~\ref{sec:steptimes} shows, most of this extra time
+is spent in the staging steps that read the raw files from disk.
+
+At SF-100, two runs stand out: their $E_{I1}$ took 35.7\,s and 23.8\,s,
+while the other three took between 11.5 and 12.6\,s. In both cases the
+cause is a single cluster~B step that took several times longer than
+usual, even though it read and wrote exactly the same rows
+(Section~\ref{sec:anomalies}). Since we report the median, these two runs
+do not change our results.
 
 \subsection{Time per Step}
-\todo{which steps dominate}
+\label{sec:steptimes}
+The specification only times whole phases, but our orchestrator also
+times every step (Section~\ref{sec:timing}), which lets us see where the
+time actually goes. Figure~\ref{fig:hl-clusters} splits the Historical
+Load by cluster, and Table~\ref{tab:top-steps} lists the slowest steps at
+SF-100.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_hl_clusters.pdf}
+\caption{Time of the Historical Load per cluster and SF: sum of the step
+times, median of five runs. Grey: DDL, status messages and batch
+validation.}
+\label{fig:hl-clusters}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Slowest steps at SF-100: median time of five runs, with the
+minimum and maximum; rows read and written in millions, from
+\code{system.query\_log}; highest peak memory of the five runs.}
+\label{tab:top-steps}
+\begin{tabular}{llcrrrr}
+\toprule
+\textbf{Phase} & \textbf{Step} & \textbf{Cluster} & \textbf{Time (s) [min--max]} & \textbf{Read} & \textbf{Written} & \textbf{Memory} \\
+\midrule
+HL  & \code{FactMarketHistory}              & D & 32.3 [31.5--49.1] &  59.7 & 54.5 & 6.2\,GiB \\
+HL  & load \path{DailyMarket.txt}           & D & 28.7 [19.4--48.0] &  54.5 & 54.5 & 1.0\,GiB \\
+HL  & \code{DimTrade}                       & C & 16.1 [12.7--17.7] &  59.5 & 13.0 & 7.8\,GiB \\
+HL  & convert \path{CustomerMgmt.xml}       & B & 13.9 [13.9--14.2] &   0.5 &  0.5 & 0.6\,GiB \\
+HL  & \code{FactWatches}                    & D & 13.4 [12.7--13.5] &  30.4 & 24.0 & 4.1\,GiB \\
+HL  & load \path{WatchHistory.txt}          & D &  9.7 [5.0--14.2]  &  30.0 & 30.0 & 1.0\,GiB \\
+\midrule
+IU1 & \code{FactMarketHistory}              & D &  3.3 [3.0--3.5]   &  59.8 & 0.08 & 2.6\,GiB \\
+IU1 & cluster~B preparation                 & B &  2.8 [2.4--22.7]  &   3.8 &  1.3 & 0.9\,GiB \\
+IU1 & batch validation                      & -- & 1.5 [1.4--1.7]   & 167.5 &  0   & 0.5\,GiB \\
+IU1 & \code{FactWatches}                    & D &  1.4 [1.2--1.4]   &  24.9 & 0.01 & 2.2\,GiB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Cluster~D takes the largest share of the Historical Load, and its share
+grows with the SF: from 41\,\% at SF-10 to 60\,\% at SF-100, where it
+takes 87.5 of the 145\,s. This is mainly a matter of volume.
+\path{DailyMarket.txt} and \path{WatchHistory.txt}, the two source files
+of cluster~D, hold about 85 of the 161~million rows of Batch1 at SF-100,
+so cluster~D handles more than half of the data. The other clusters take
+much less time: 20 to 31\,\% for cluster~C, 13 to 18\,\% for cluster~B
+and 5 to 11\,\% for cluster~A. The batch validation never takes more
+than 2\,\%.
+
+At SF-100, just six steps account for 79\,\% of the Historical Load
+(Table~\ref{tab:top-steps}). \code{FactMarketHistory} is the slowest
+transformation: for each of the 54.5~million daily market rows, it
+computes the 52-week high and low of the security and joins
+\code{DimSecurity} and \code{Financial}. \code{DimTrade} is the step that
+needs the most memory, up to 7.8\,GiB of the 19\,GiB limit, because it
+joins the 13~million trades with their 32.7~million history records and
+with the dimensions. The conversion of \path{CustomerMgmt.xml} runs in
+Python on a single thread. It takes 13.9\,s at SF-100, which makes it the
+slowest step of cluster~B, but it is very stable: its time changes by
+less than 3\,\% between runs.
+
+Reading the raw files into the staging tables is also expensive: it
+takes 38 to 42\,\% of the Historical Load up to SF-50, and 49\,\% at
+SF-100. At SF-100, two files are read much more slowly than the rest, and
+their speed changes from one run to another. \path{DailyMarket.txt} is
+read at 51 to 126\,MiB/s and \path{WatchHistory.txt} at 94 to
+266\,MiB/s, while \path{Trade.txt} and \path{TradeHistory.txt} are read
+at 390 to 670\,MiB/s in every run. Most of the spread of $E_H$ comes from
+these two loads (Section~\ref{sec:anomalies}).
+
+The incremental phases look different. At SF-100, cluster~B takes 41 to
+46\,\% of each phase, cluster~D 39 to 42\,\% and the batch validation 12
+to 13\,\%. Cluster~C needs less than 0.4\,s, and cluster~A has nothing to
+do, because Batch2 and Batch3 contain no FINWIRE or reference files. What
+stands out is that the incremental steps read the whole history, not
+just the new batch. \code{FactMarketHistory} reads 59.8~million rows to
+write only 76{,}000, because the 52-week high and low of each new row
+depend on the prices of the previous year. \code{FactWatches} reads
+24.9~million rows to write 14{,}000, and the batch validation reads
+167.5~million rows. So the time of an incremental phase depends on how
+big the warehouse is, not on how big the batch is, which is why their
+throughput is so low (Section~\ref{sec:metricresults}).
 
 \subsection{Scaling}
-\todo{growth of the phase times with the SF}
+\label{sec:scaling}
+Going from SF-10 to SF-100 multiplies the rows of Batch1 by 10, and each
+of the twelve slowest steps reads 9.4 to 10.6 times more rows.
+Figure~\ref{fig:scaling} compares how the time of the Historical Load and
+of each cluster grows with what linear scaling would give.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{fig_scaling.pdf}
+\caption{Historical Load time relative to SF-10, per cluster and in
+total ($E_H$): median of five runs, both axes on a log scale. Dashed
+line: linear scaling (time proportional to the SF).}
+\label{fig:scaling}
+\end{figure}
+
+Up to SF-50, $E_H$ grows a little less than the data: it is 1.8 times
+longer at SF-20 and 4.4 times longer at SF-50. From SF-50 to SF-100,
+however, it grows 2.5 times for twice as much data, and ends up 11.0
+times longer than at SF-10. The cause is the two slow loads of
+Section~\ref{sec:steptimes}. \path{DailyMarket.txt} and
+\path{WatchHistory.txt} are read at about the same speed from SF-10 to
+SF-50, but 2.5 to 2.7 times more slowly at SF-100. If these two loads had
+simply doubled from SF-50, $E_H$ at SF-100 would have been about 122\,s,
+2.1 times its value at SF-50, which is close to linear.
+
+The large transformations scale linearly. With about 10 times more rows,
+\code{FactMarketHistory} takes 9.7 times longer, \code{DimTrade} 9.0
+times longer and the XML conversion 9.9 times longer. Cluster~D grows
+the most, 16.4 times, mostly because of its two slow loads. Its
+\code{FactWatches} step also grows faster than its input up to SF-50,
+11.5 times from SF-10 to SF-50, but in proportion to it after that.
+
+Clusters~A, B and~C grow less than the data: 5.2, 8.6 and 7.3 times.
+Many of their steps are short, and part of their time does not depend on
+the amount of data, so they get more efficient as the SF grows. For
+example, \path{Trade.txt} is read at 274\,MiB/s at SF-10 and at
+663\,MiB/s at SF-100.
+
+The incremental phases follow the same pattern. Their batches are 10
+times larger at SF-100, but $E_{I1}$ grows 7.0 times and $E_{I2}$ 6.2
+times. They do grow with the SF, because they read the whole history
+(Section~\ref{sec:steptimes}), but their steps are short and carry a
+fixed cost.
 
 \subsection{Throughput and Metric}
 \label{sec:metricresults}
@@ -780,17 +1194,123 @@ official PCR timestamps.}
 \end{itemize}
 
 \subsection{Failures and Anomalies}
-\todo{failures and anomalies}
+\label{sec:anomalies}
+None of the 20 runs failed. Every step completed, and no incremental
+phase came close to the 3600\,s limit. The only audit tests that fail are
+the ones caused by the generated data itself
+(Section~\ref{sec:deviations}): one test at SF-10, four at SF-20, seven at
+SF-50 and nine at SF-100, always the same ones in the five runs of an SF.
+Section~\ref{sec:validation} explains each of them. We did, however, find
+three anomalies in the measurements.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{fig_clock_ei1.pdf}
+\caption{$E_{I1}$ of every run, on the monotonic clock (circles) and from
+the official PCR timestamps (diamonds).}
+\label{fig:clock}
+\end{figure}
+
+\textbf{The official clock.} The official phase times come from the PCR
+timestamps, which read the realtime clock of the virtual machine. This
+clock steps back by 2.72\,s every 13 to 34\,s
+(Section~\ref{sec:sut}), so an official time can be off by up to that
+amount. Figure~\ref{fig:clock} shows what this does to the shortest
+phase. At SF-10, two runs give a negative official $E_{I1}$, $-0.6$\,s
+and $-0.8$\,s, which is of course impossible, and at SF-20 one run gives
+0.9\,s instead of 3.3\,s. At SF-100, the official $E_{I2}$ is 1.6 to
+1.7\,s shorter than the monotonic one in four of the five runs. For $E_H$,
+which lasts at least 13\,s, the difference is never more than 2.4\,s.
+This is why our main results use the monotonic clock.
+
+\textbf{Slow file reads.} The slow reads of \path{DailyMarket.txt} and
+\path{WatchHistory.txt} (Section~\ref{sec:steptimes}) only appear at the
+largest SFs, and so does a lack of free memory on the host. During the
+SF-10 runs, Windows always had at least 15.4\,GB of free memory. During
+the SF-50 runs this dropped to 4.5\,GB, and during the SF-100 runs to
+1.1\,GB, as the WSL2 virtual machine took more of the host's memory. At
+SF-50, the only run with a slow read is also the slowest one: its
+\path{WatchHistory.txt} load took 10.7\,s instead of about 2\,s, which
+explains why its $E_H$ is 67.5\,s against 56.6 to 58.5\,s for the
+others. We think that the memory pressure on the host slows these reads
+down, but we cannot prove it, because we do not measure the disk
+activity of Windows itself.
+
+\textbf{A slow cluster~B step.} In the two slow IU1 runs at SF-100
+(Section~\ref{sec:phasetimes}), the step that prepares the cluster~B
+incremental data took 22.7\,s and 8.3\,s, against 2.4 to 2.8\,s in the
+other runs. In all five runs this step read the same 3.8~million rows,
+wrote the same 1.3~million rows and used about the same memory, so it did
+exactly the same work. Like the slow file reads, this only happened at
+SF-100, where the host was short of memory, so the cause is probably the
+same, although we cannot confirm it either. The same step was not slow in any IU2 run, and the median $E_{I1}$
+does not change.
 
 % =====================================================================
 \section{Discussion}
 \label{sec:discussion}
 % Writers: Anabelle (role 3) and Paula (role 4).
 
-\todo{is ClickHouse a good fit for ETL?}
-% UPDATE and SCD2, XML and fixed-width sources, data visibility without
-% transactions. Link to the course chapters on dimension changes (dw04)
-% and ETL (dw05)~\cite{r6}.
+% Paula's part: performance, incremental loads, data visibility and
+% benchmarking. Anabelle's part (UPDATE and SCD2, XML and fixed-width
+% sources) goes where the \todo below is.
+
+Our results show two sides of ClickHouse as an ETL engine. On the bulk
+side, it does very well. The Historical Load processes 1.1 to 1.4~million
+rows per second (Section~\ref{sec:metricresults}), and the large
+transformations scale linearly with the data (Section~\ref{sec:scaling}).
+Window functions and joins let us write even complex rules as a single
+\code{INSERT ... SELECT}: the 52-week high and low of
+\code{FactMarketHistory}, for example, is one window over 54~million rows
+at SF-100. The ETL chapter of the course~\cite{r6} describes the staging
+area as a layer of its own, where helper tables are stored. In our design
+this layer lives inside ClickHouse, as the \code{stg\_} tables, so the
+whole transformation is a series of large scans, which is exactly what
+ClickHouse is built for.
+
+The incremental side is where it struggles. The incremental phases are
+fast in absolute terms, at most 36\,s, but they process 18 to 32 times
+fewer rows per second than the Historical Load. A batch of a few hundred
+thousand rows still has to read the whole history: the previous year of
+prices, every open watch, and every table for the batch validation
+(Section~\ref{sec:steptimes}). ClickHouse has no cheap way to change a few
+rows in place, so we close a watch or update a trade by writing a new
+version into a \code{ReplacingMergeTree} table. This works, but every
+reader then has to remember \code{FINAL}, otherwise it counts the old
+versions too, and the visibility tests would fail
+(Section~\ref{sec:validation}).
+
+The lack of transactions mattered less than we expected. Rows become
+visible part by part during a large \code{INSERT}, but each phase loads
+the dimensions before the facts that use them, which is also the rule of
+the course for referential integrity~\cite{r6}, so the data visibility
+tests passed in every run. A system with transactions would give this
+guarantee for free, while we had to get it from the order of the steps.
+The same rule also showed its limit. When a dimension lookup fails, the
+course suggests pointing the fact to a dummy dimension row. The TPC-DI
+audit leaves no room for this: a watch on a security that has no valid version yet
+cannot be loaded at all, which is why \code{FactWatches} fails some audit
+tests (Section~\ref{sec:validation}).
+
+Two more points needed manual work. The optimizer does not always pick a
+good join order: \code{FactMarketHistory} took 257\,s at SF-100 until we
+fixed the build side of its joins with a setting, and 44\,s after.
+Memory is the other limit. \code{DimTrade} already needs 7.8\,GiB at
+SF-100, which is one of the reasons why SF-200 was not possible on our
+machine (Section~\ref{sec:sf}).
+
+Finally, this part taught us as much about benchmarking as about
+ClickHouse. The official clock of the virtual machine was not reliable
+enough to time a phase of two seconds, the speed of reading the raw files
+seems to depend on the free memory of the host, and the official metric
+hides the speed of the incremental phases behind its 1800\,s floor
+(Section~\ref{sec:metric}). Five runs per SF, the median, the monotonic
+clock and the step times were all needed to give results that we can
+explain.
+
+\todo{Anabelle: UPDATE and SCD2, XML and fixed-width sources}
+% UPDATE and SCD2, XML and fixed-width sources. Link to the course
+% chapter on dimension changes (dw04)~\cite{r6}.
 
 % =====================================================================
 \section{Conclusion}
@@ -848,8 +1368,82 @@ Project repository: scripts, DDL, ETL, results and analysis.
 \section{Changes to the TPC-DI SQL}
 \label{app:sql}
 % Writer: Paula (role 4).
-\todo{changes to the audit, validation and visibility SQL}
-% Every change made to the queries of Appendices A--C to run them on
-% ClickHouse, with its reason (\S3.4.11)~\cite{r4}.
+The specification gives the audit, batch validation and data visibility
+queries (its Appendices~A--C) in standard SQL, and allows them to be
+adapted to the system under test (\S3.4.11). We started from the copy in
+the \code{databricks-tpc-di} repository~\cite{r4} and ported the queries to
+ClickHouse~26.8. The files are \path{audit.sql}, \path{validation.sql},
+\path{visibility_1.sql} and \path{visibility_2.sql} in
+\path{part2-tpcdi/scripts/audit/}~\cite{r7}. We kept the same tests, test
+names and messages, and only changed what ClickHouse needed.
+Table~\ref{tab:sql-all} lists the changes made to all three appendices,
+and Table~\ref{tab:sql-audit} the ones made only to the audit query.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Changes made to all three appendices.}
+\label{tab:sql-all}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm} L}
+\toprule
+\textbf{Change} & \textbf{Reason} \\
+\midrule
+\code{CURRENT\_TIMESTAMP} $\rightarrow$ \code{now64(3)}
+  & \code{CURRENT\_TIMESTAMP} returns a \code{DateTime}, which only has a resolution of one second, and the phase times need 0.1\,s (\S7.1.1). \code{now64(3)} is constant within one statement only, so each query stays a single \code{INSERT}: the audit pairs messages by identical timestamps. \\
+\code{x JOIN y ON 1=1} $\rightarrow$ \code{CROSS JOIN}; \code{FROM DUMMY TABLE} removed
+  & Syntax that ClickHouse does not accept. \\
+\code{UNION} $\rightarrow$ \code{UNION ALL}
+  & ClickHouse needs the mode to be explicit. Every row has a different source or text, so the result is the same. \\
+\code{count(*)} $\rightarrow$ \code{toString(count())}
+  & \code{MessageData} is a string column. \\
+\code{SETTINGS final = 1}
+  & \code{DimTrade} and \code{FactWatches} are \code{ReplacingMergeTree} tables. Without \code{FINAL}, an updated row is counted twice until ClickHouse merges the old version away (Section~\ref{sec:validation}). \\
+\code{SK\_DATEID\_DATEREMOVED} $\rightarrow$ \code{SK\_DateID\_DateRemoved}
+  & Column names are case-sensitive in ClickHouse. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+One part of the batch validation query works without any change. The
+queries take the current batch from \code{max(BatchID)} in \code{DImessages}, and in
+ClickHouse the maximum of an empty table is~0, which is exactly the batch~0
+that the audit expects before the Historical Load.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Changes made only to the audit query (Appendix~A of the specification).}
+\label{tab:sql-audit}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm} L}
+\toprule
+\textbf{Change} & \textbf{Reason} \\
+\midrule
+Parameter \code{upto} (the last batch loaded)
+  & The original always checks three batches. With \code{upto}, the same query can also run after Batch1 or Batch2 during development. With \code{upto}~=~3 it is the original audit. \\
+Correlated subqueries $\rightarrow$ joins
+  & Several tests loop over the batches with a correlated scalar subquery. In ClickHouse~26.8, such a subquery returns \code{NULL} instead of 0 when nothing matches. We replaced them with a join on a \code{batches} table and two tables of per-batch values (one column per audit attribute and one per validation message), and wrapped the counts in \code{coalesce(..., 0)}. \\
+Lookups in \code{DimDate} $\rightarrow$ joins
+  & Lookups such as \code{(SELECT DateValue FROM DimDate WHERE SK\_DateID = x)} are also correlated subqueries. \\
+Non-equality conditions of an \code{INNER JOIN} moved to \code{WHERE}
+  & ClickHouse builds its hash joins on the equality conditions. For an inner join, a condition gives the same result in \code{WHERE}. \\
+\code{SETTINGS join\_use\_nulls = 1}
+  & By default, ClickHouse fills a missing value with 0 or an empty string. With this setting it gives \code{NULL}, so the test reports `Mismatch' as in the original. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+We also kept three tests exactly as in the original, even though they look
+odd: `DimCompany row count' compares with \code{<=}, `DimAccount row count'
+uses a strict \code{>} for Batch1, and `DimAccount inactive customers' can
+never fail (\code{HAVING count(*) < 1}). Changing them would no longer be
+the audit of the specification.
+
+To check the port of the audit query, we compared it with the original
+query. A script generates random data warehouses with injected errors,
+runs the original query on DuckDB and our port on ClickHouse, and compares
+the result of every test. On 80 random databases, every test gave the same
+result. A second, smaller test runs batch~0 and a toy Batch1 on stub tables
+and checks 20 expected values.
+
 
 \end{document}
