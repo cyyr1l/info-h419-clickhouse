@@ -62,6 +62,8 @@
 \usepackage{enumitem}
 \setlist{nosep}                              % compact lists
 \usepackage[table]{xcolor}
+\usepackage{tikz}                            % architecture diagram (Section 3)
+\usetikzlibrary{arrows.meta, fit}
 \usepackage{listings}                        % command and SQL blocks
 \lstset{
   basicstyle=\ttfamily\small,
@@ -149,19 +151,85 @@ Our results are derived from TPC-DI and are not official TPC benchmark results~\
 \section{Architecture}
 \label{sec:architecture}
 % Writer: Cyril (role 1).
+Figure~\ref{fig:architecture} shows our DI system. DIGen writes the source
+files of one SF into the Staging Area. A Python orchestrator then performs a
+Benchmark Run: loaders bring every source file, unchanged, into a staging
+table of ClickHouse, and one SQL file per target table transforms the
+staging tables into the data warehouse, inside ClickHouse. The data never
+leaves the database, except \path{CustomerMgmt.xml}, which ClickHouse cannot
+read and which a Python script converts on the fly.
 
-\todo{architecture diagram}
-% Staging Area files -> loaders -> ClickHouse staging tables -> SQL
-% transformations -> data warehouse tables, driven by the Python
-% orchestrator.
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners=2pt, align=center, font=\small,
+                inner sep=4pt, minimum height=1.35cm, text width=3.0cm},
+    arr/.style={-{Latex[length=2mm]}, thick},
+    ctl/.style={-{Latex[length=2mm]}, dashed}]
+  \node[box] (gen) at (0,0)    {DIGen 1.1.0\\(Java~8, Docker)\\\texttt{gen\_data.py}};
+  \node[box] (sa)  at (3.7,0)  {\textbf{Staging Area}\\{\footnotesize\texttt{data/tpcdi/sf<SF>/}}\\Batch1--3};
+  \node[box] (stg) at (9.6,0) {Staging tables\\\texttt{stg\_*}\\(one per source file)};
+  \node[box, text width=3.3cm] (etl) at (9.6,-2.6) {SQL transformations\\one \texttt{INSERT ... SELECT}\\per target table};
+  \node[box] (dw)  at (13.3,-2.6) {Data warehouse\\\texttt{Dim*}, \texttt{Fact*},\\\texttt{Financial}, \texttt{Prospect}};
+  \node[draw, dashed, rounded corners=4pt, inner sep=7pt, fit=(stg)(etl)(dw),
+        label={[font=\small\bfseries, anchor=south east]north east:ClickHouse 26.8.24.9 (Docker)}] (ch) {};
+  \node[box, text width=3.4cm] (orch) at (9.6,-6.0) {\textbf{Orchestrator}\\\texttt{run\_pipeline.py}\\+ \texttt{timing.py}};
+  \node[box, text width=3.6cm] (res) at (3.7,-6.0) {Results\\{\footnotesize\texttt{results/sf<SF>/<run>/}}\\steps, phase times, audit};
+  \draw[arr] (gen) -- (sa);
+  \draw[arr] (sa) -- node[above, font=\footnotesize, align=center]{loaders:\\\texttt{file()},\\Python for XML} (stg);
+  \draw[arr] (stg) -- (etl);
+  \draw[arr] (etl) -- (dw);
+  \draw[ctl] (orch) -- node[right, font=\footnotesize, align=left]{runs and times every step\\(HTTP, one query\_id per step)} (ch.south -| orch);
+  \draw[arr] (orch) -- (res);
+\end{tikzpicture}
+\caption{Architecture of the DI system. Solid arrows: data; dashed arrow: control.}
+\label{fig:architecture}
+\end{figure}
 
-\todo{tools and versions}
-% Docker, ClickHouse 26.8.24.9, Python, DIGen 1.1.0 on Java 8.
+\textbf{Tools and versions.} Table~\ref{tab:tools} lists the components.
+Everything except Python runs in Docker, so the same commands work on Linux,
+macOS and Windows (WSL2).
 
-\todo{why ELT inside ClickHouse}
-% Decided on 6 November. Compare with dbt (dbt-clickhouse) and with a
-% Python (pandas) ETL: single engine, easy timing of each step, more to
-% say about ClickHouse.
+\begin{table}[H]
+\centering
+\small
+\caption{Components of the DI system.}
+\label{tab:tools}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.2cm} L}
+\toprule
+\textbf{Component} & \textbf{Version and role} \\
+\midrule
+Database & ClickHouse 26.8.24.9, the LTS release pinned for both parts, in Docker Compose. It also reads the source files: the folder \path{data/} is mounted read-only in its \path{user_files} folder, so \code{file()} parses them on the server. \\
+Data generator & DIGen 1.1.0 with PDGF 2.5, on Java~8 (Eclipse Temurin) in its own Docker image. The image is built from the zip of the TPC-DI tools, which is not in the repository: the PDGF licence forbids redistribution. \\
+Orchestrator and loaders & Python 3.10 or later (3.12 on the benchmark machine), standard library only. It sends every statement to ClickHouse over HTTP. \\
+Transformations & SQL files, one per target table or small group of tables, with three query parameters: the batch folder, the BatchID and the Batch Date. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Why ELT inside ClickHouse.} We compared three architectures and
+chose the first on 6~November:
+\begin{itemize}
+  \item \textbf{ELT inside ClickHouse (chosen).} Raw files go into staging
+    tables, SQL files transform them, and a Python script runs and times
+    the steps. One engine loads and transforms the data, as in Part~I.
+    Every step is one SQL statement, so ClickHouse's own
+    \code{system.query\_log} gives its rows, bytes and peak memory. The
+    report can also discuss how well ClickHouse handles an ETL workload.
+  \item \textbf{dbt with the \code{dbt-clickhouse} adapter.} It manages
+    dependencies, tests and documentation, but it is another tool to learn,
+    and its incremental models and snapshots on ClickHouse come with many
+    caveats. Too risky for seven weeks.
+  \item \textbf{A Python ETL (pandas or Polars), ClickHouse only as
+    storage.} Parsing is flexible, but it is slow and needs a lot of memory
+    at large SFs, and the transformations would run outside the data
+    warehouse, leaving little to say about ClickHouse.
+\end{itemize}
+The price of this choice is that ClickHouse cannot read XML and has no
+\code{SERIAL}/\code{IDENTITY} columns and no multi-statement transactions.
+The XML file is therefore converted in Python, surrogate keys are computed
+with \code{row\_number()}, and dimensions are versioned with window
+functions and \code{EXCHANGE TABLES} (Section~\ref{sec:schema}).
 
 % =====================================================================
 \section{Implementation}
@@ -170,11 +238,90 @@ Our results are derived from TPC-DI and are not official TPC benchmark results~\
 \subsection{Staging, Loaders and Orchestration}
 \label{sec:staging}
 % Writer: Cyril (role 1).
-\todo{loaders and orchestrator}
-% One loader per file format; the XML conversion of CustomerMgmt.xml;
-% FINWIRE records read as whole lines and cut with substring; how the
-% orchestrator runs the steps in dependency order, logs them and writes
-% the 'Status' message at the start of each phase.
+\textbf{Staging.} Every source file of a batch is loaded, unchanged, into
+one staging table named after it: \code{stg\_Trade}, \code{stg\_CustomerMgmt},
+and so on. The Staging Area itself is never modified (\S2.4.4), and every
+load runs inside a timed phase, because Initialization may not read the
+source files (\S7.2.3.4). A staging table is emptied (\code{TRUNCATE}) at
+the start of each batch that loads it. Most staging tables are typed. The
+cluster~B ones keep raw \code{Nullable(String)} values and leave the casts
+to the SQL: the SCD2 rules of \code{DimCustomer} must tell a field that is
+absent from an XML action (keep the previous value) from a field that is
+present but empty (clear it).
+
+\textbf{Loaders.} There is one loader per source format
+(Table~\ref{tab:loaders}).
+
+\begin{table}[H]
+\centering
+\small
+\caption{Loaders, by source format.}
+\label{tab:loaders}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.4cm} >{\raggedright\arraybackslash}p{4.4cm} L}
+\toprule
+\textbf{Format} & \textbf{Files} & \textbf{How it is loaded} \\
+\midrule
+\texttt{|}-delimited text & \path{Date.txt}, \path{Time.txt}, the reference files, \path{Trade.txt}, \path{TradeHistory.txt}, \path{CashTransaction.txt}, \path{HoldingHistory.txt}, \path{DailyMarket.txt}, \path{WatchHistory.txt}, \path{Customer.txt}, \path{Account.txt}
+  & \code{INSERT ... SELECT} from \code{file()} in the CSV format, with the delimiter \texttt{|}, quotes off, no trimming, an empty field as \code{NULL}, and no row allowed to fail. The CSV format rather than TSV, because the lines end with CR+LF. \\
+CSV & \path{Prospect.csv}, \path{HR.csv}
+  & The same, with a comma as delimiter. \path{Prospect.csv} is the only file with quoted fields (\texttt{"Toys ""R"" Us"}, 48 rows at SF-10), so quotes are on for it only. \\
+XML & \path{CustomerMgmt.xml} (Batch1)
+  & A Python script streams the file (\code{iterparse}) and sends one row per \texttt{<TPCDI:Action>}, with its position in the file (\code{ActionSeq}), as \code{JSONEachRow} over HTTP. JSON keeps \code{NULL} (absent) and \texttt{''} (empty) apart. Values are not trimmed, and an unknown element stops the load. \\
+Fixed width & \path{FINWIRE<YYYY>Q<n>} (Batch1, 203 files)
+  & Read as whole lines (\code{LineAsString}) into \code{stg\_FinWire}, then cut by position with \code{substring()} into one typed table per record type (cluster~A below). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+All loaders but the XML one run inside ClickHouse: \code{file()} reads the
+files on the server, so a load measures ClickHouse's parsing and writing,
+not a client transfer. The XML conversion is the only step whose data goes
+through Python, in a single thread. It is cheap at SF-10 (1.4\,s of
+$E_H$~=~13.2\,s, medians of five runs) but is one of the longest steps of
+the Historical Load at SF-100 (13.9\,s of 145.3\,s).
+
+\textbf{Data generation.} \path{gen_data.py} runs DIGen in its Docker
+image and works around four traps of DIGen on Linux: it adds a lowercase
+\path{pdgf} link to the \path{PDGF} folder; it answers the licence prompt
+(ENTER, then \texttt{YES}) and keeps the input open until DIGen has
+finished, since DIGen aborts when its input closes; and because DIGen exits
+with code~0 even when it fails, it checks the output itself: the record
+totals of the three batches in \path{digen_report.txt} and the presence of
+every expected file. It never overwrites an existing data set.
+
+\textbf{Orchestrator.} \path{run_pipeline.py} performs a whole Benchmark
+Run with one command (Section~\ref{sec:methodology}):
+\begin{enumerate}
+  \item \textbf{Clean start:} it drops the database and makes a cold reset
+    (restart of ClickHouse and drop of the page cache), as in Part~I.
+  \item \textbf{Initialization} (BatchID~0): it creates every staging and
+    data warehouse table from the DDL files of the four clusters, writes a
+    `Status' message and runs the batch validation, which writes the first
+    phase completion record (PCR).
+  \item \textbf{Historical Load, Incremental Updates 1 and 2} (BatchID 1 to
+    3): each phase writes a `Status' message with its BatchID, because the
+    validation and audit queries take \code{max(BatchID)} from
+    \code{DImessages}; then it runs its steps in dependency order (clusters
+    A, B, C, then D) and ends with the batch validation and its PCR. From
+    the start of IU1 to the end of IU2, a second thread with its own
+    session runs the data visibility queries.
+  \item \textbf{Automated Audit:} it loads the audit files into
+    \code{Audit} and runs the audit query (Section~\ref{sec:validation}).
+\end{enumerate}
+A step is one \code{INSERT} of a SQL file, named after its target table,
+together with the \code{TRUNCATE} that precedes it. The steps of a phase
+are a plain list of SQL files, so adding a cluster's file was a one-line
+change. Every file receives the same three parameters (\code{batch\_dir},
+\code{batch} and \code{batch\_date}, read from \path{BatchDate.txt}), every
+query runs with the query cache and the query condition cache off, and
+every query carries the \code{query\_id} of its step. The timing module
+(Section~\ref{sec:timing}) uses it to read the rows, bytes and peak memory
+of each step from \code{system.query\_log}. The files are split into
+statements by a small parser that ignores semicolons inside strings and
+comments. A failed step stops the run, and the result files are still
+written. For development only, \code{-{}-no-cold-reset} skips the restart,
+\code{-{}-audit-each-batch} also audits after every phase, and
+\code{-{}-until} stops after a given phase.
 
 \subsection{Data Warehouse Schema, SCD2 and Surrogate Keys}
 \label{sec:schema}
@@ -193,8 +340,109 @@ Our results are derived from TPC-DI and are not official TPC benchmark results~\
 
 \subsubsection{Cluster A: Reference Tables, DimBroker, DimCompany, DimSecurity, Financial}
 % Writer: Cyril (role 1).
-\todo{cluster A}
-% Source to target mapping and the rules that needed care.
+Cluster~A loads the tables that the other clusters look up: the six
+reference tables, \code{DimBroker}, and the company data of the
+\path{FINWIRE} files (\code{DimCompany}, \code{DimSecurity},
+\code{Financial}). All its sources exist only in Batch1, so cluster~A runs
+only in the Historical Load, first, and its tables do not change in the
+Incremental Updates. One SQL file (\path{etl/cluster_a_historical.sql})
+holds its 15 steps. Table~\ref{tab:cluster-a-mapping} gives the mapping.
+
+\begin{table}[!htbp]
+\centering
+\small
+\caption{Source to target mapping of cluster~A (Historical Load).}
+\label{tab:cluster-a-mapping}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm} L}
+\toprule
+\textbf{Target column(s)} & \textbf{Source and rule} \\
+\midrule
+\multicolumn{2}{l}{\textbf{Reference tables}: \code{DimDate}, \code{DimTime}, \code{Industry}, \code{StatusType}, \code{TaxRate}, \code{TradeType}} \\
+All columns & Copied from \path{Date.txt}, \path{Time.txt}, \path{Industry.txt}, \path{StatusType.txt}, \path{TaxRate.txt}, \path{TradeType.txt}, one row per line. \\
+\midrule
+\multicolumn{2}{l}{\textbf{\code{DimBroker}}: one row per employee of \path{HR.csv} with job code 314} \\
+\code{BrokerID}, \code{ManagerID}, \code{FirstName}, \code{LastName}, \code{MiddleInitial}, \code{Branch}, \code{Office}, \code{Phone}
+  & Copied from \code{EmployeeID}, \code{ManagerID}, \code{EmployeeFirstName}, \code{EmployeeLastName}, \code{EmployeeMI}, \code{EmployeeBranch}, \code{EmployeeOffice}, \code{EmployeePhone}. \\
+\code{IsCurrent}, \code{EffectiveDate}, \code{EndDate}
+  & True, the earliest date of \code{DimDate} (1950-01-01), 9999-12-31. \\
+\midrule
+\multicolumn{2}{l}{\textbf{\code{DimCompany}}: one version per CMP record, per \code{CIK} in \code{PTS} order} \\
+\code{CompanyID}, \code{Name}, \code{CEO}, address columns, \code{Description}, \code{FoundingDate}
+  & Copied from \code{CIK}, \code{CompanyName}, \code{CEOname}, \code{AddrLine1} \ldots{} \code{Country}, \code{Description}, \code{FoundingDate}; a blank field is \code{NULL}. \\
+\code{Status}, \code{Industry}
+  & \code{ST\_NAME} of \code{StatusType} and \code{IN\_NAME} of \code{Industry}, looked up with the record's codes. \\
+\code{SPrating}, \code{isLowGrade}
+  & The rating if it is one of the 22 valid ratings, else \code{NULL} with an alert; \code{isLowGrade} is false for AAA to BBB-, true below, \code{NULL} without a rating. \\
+\code{EffectiveDate}, \code{EndDate}, \code{IsCurrent}
+  & The date of \code{PTS}; the \code{EffectiveDate} of the next version of the company, or 9999-12-31 for the last one, which is the current one. \\
+\midrule
+\multicolumn{2}{l}{\textbf{\code{DimSecurity}}: one version per SEC record, per \code{Symbol}, cut at every new company version} \\
+\code{Symbol}, \code{Issue}, \code{Name}, \code{ExchangeID}, \code{SharesOutstanding}, \code{FirstTrade}, \code{FirstTradeOnExchange}, \code{Dividend}
+  & Copied from \code{Symbol}, \code{IssueType}, \code{Name}, \code{ExID}, \code{ShOut}, \code{FirstTradeDate}, \code{FirstTradeExchg}, \code{Dividend}. \\
+\code{Status} & \code{ST\_NAME} of \code{StatusType}. \\
+\code{SK\_CompanyID}
+  & The \code{DimCompany} version valid on the version's \code{EffectiveDate}, found by \code{CIK} or by company name (\code{CoNameOrCIK}). \\
+\midrule
+\multicolumn{2}{l}{\textbf{\code{Financial}}: one row per FIN record} \\
+\code{FI\_YEAR}, \code{FI\_QTR}, \code{FI\_QTR\_START\_DATE}, \code{FI\_REVENUE}, \code{FI\_NET\_EARN}, \code{FI\_BASIC\_EPS}, \code{FI\_DILUT\_EPS}, \code{FI\_MARGIN}, \code{FI\_INVENTORY}, \code{FI\_ASSETS}, \code{FI\_LIABILITY}, \code{FI\_OUT\_BASIC}, \code{FI\_OUT\_DILUT}
+  & Copied from \code{Year}, \code{Quarter}, \code{QtrStartDate}, \code{Revenue}, \code{Earnings}, \code{EPS}, \code{DilutedEPS}, \code{Margin}, \code{Inventory}, \code{Assets}, \code{Liabilities}, \code{ShOut}, \code{DilutedShOut}. \\
+\code{SK\_CompanyID} & The \code{DimCompany} version valid on the date of \code{PTS}, found by \code{CIK} or by name. \\
+\midrule
+\code{BatchID} (\code{DimBroker}, \code{DimCompany}, \code{DimSecurity}) & 1. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Invalid ratings produce one `Invalid SPRating' alert each in
+\code{DImessages} (MessageType `Alert', MessageSource `DimCompany'):
+517 of the 5{,}000 CMP records at SF-10, in line with the 10\% error rate
+that DIGen declares in its generator audit file.
+
+The rules that needed care:
+\begin{itemize}
+  \item \textbf{Reference tables in the Historical Load.} They are copies,
+    but they cannot be loaded during Initialization: the audit requires
+    every table to be empty at BatchID~0, and Initialization may not read
+    the Staging Area.
+  \item \textbf{Cutting \path{FINWIRE} records.} A \path{FINWIRE} file
+    mixes three record types, each with fixed-width fields: CMP (543
+    characters), SEC (170 or 220) and FIN (196 or 246). We checked the
+    lengths on the SF-10 files before writing the positions. The last
+    field, \code{CoNameOrCIK}, is either a 10-digit CIK or a 60-character
+    company name, and the length of the line tells which. Text fields are
+    right-padded, so only trailing spaces are removed, and the trailing
+    carriage return of each line is dropped first.
+  \item \textbf{Versions without \code{UPDATE}.} The versions of
+    \code{DimCompany} and \code{DimSecurity} come from one
+    \code{INSERT ... SELECT}: \code{leadInFrame} over the records of a key,
+    in \code{PTS} order, gives each version's \code{EndDate}, so the
+    versions are contiguous by construction. Surrogate keys come from
+    \code{row\_number()}.
+  \item \textbf{The company of a security.} A SEC or FIN record names its
+    company by CIK or by name. Both keys of every \code{DimCompany} version
+    go into one lookup, and an \code{ASOF JOIN} on the key and
+    \code{EffectiveDate}~$\le$~date finds the version valid on the
+    record's date. At SF-10, 4{,}016 of the 8{,}000 SEC records use a CIK
+    and 3{,}984 a name.
+  \item \textbf{New company version, new security version.} When a company
+    gets a new version, its securities need one too (\S4.4.1.6.1), as
+    \code{DimAccount} does after a \code{DimCustomer} update. Our first
+    version kept one \code{SK\_CompanyID} for the whole life of a security
+    version, and 642 versions outlived their company version, which the
+    audit test `DimSecurity SK\_CompanyID' rejects. Each security version
+    is now cut at every company version that it overlaps: its
+    \code{EffectiveDate} is the later of the two starts, its
+    \code{EndDate} the earlier of the two ends. At SF-10 this turns 8{,}000
+    SEC records into 8{,}658 versions; the audit only requires at least
+    one version per record.
+\end{itemize}
+
+At SF-10 the counts match DIGen's audit files: 14{,}239 brokers,
+5{,}000 companies, 457{,}025 financial rows, and 8{,}658 security versions
+for 8{,}000 SEC records. All 35 cluster~A tests of the audit pass. Cluster~A
+takes 1.3\,s of the Historical Load at SF-10 and 6.7\,s at SF-100 (medians
+of five runs), 5.3\,s of which is reading and cutting the \path{FINWIRE}
+files.
 
 \subsubsection{Cluster B: DimCustomer, DimAccount, Prospect}
 % Writer: Anabelle (role 3).
@@ -842,8 +1090,142 @@ Project repository: scripts, DDL, ETL, results and analysis.
 \section{Reproduction Guide}
 \label{app:reproduction}
 % Writer: Cyril (role 1).
-\todo{reproduction guide}
-% Requirements, the one-command run, expected time and disk space per SF.
+This guide rebuilds Part~II from a clean clone of the
+repository~\cite{r7}, with the same commands as its \path{README.md}. All
+commands run from the root of the repository. We followed it on a second
+machine (a macOS laptop) from a fresh clone at SF-10: the run passed
+with the single audit failure expected at that SF (Table~\ref{tab:repro-audit}).
+
+\subsection*{Requirements}
+\begin{itemize}
+  \item Docker with Docker Compose~v2 (Docker Desktop on macOS and
+    Windows), Python 3.10 or later (standard library only) and Git. On
+    Windows, every command runs in WSL2, with the repository inside the
+    WSL2 file system.
+  \item Memory: the largest query uses about 1\,GiB at SF-10 and 8\,GiB at
+    SF-100. We gave WSL2 24\,GB.
+  \item Disk: about 1.6\,GB for SF-10 (raw files and database), about
+    30\,GB for the whole series SF-10 to SF-100.
+  \item Internet access for the first run only, to download the ClickHouse
+    image and to build the DIGen image.
+\end{itemize}
+
+\subsection*{Steps}
+\textbf{1. Code and TPC-DI tools.} DIGen is not in the repository, because
+the PDGF licence forbids redistribution. Download \emph{TPC-DI Tools
+v1.1.0} from the TPC website and put the zip, unchanged, in \path{tools/}.
+Running \path{gen_data.py} accepts the PDGF licence for you: it prints the
+licence text, then answers \texttt{YES}.
+\begin{lstlisting}[style=bash]
+git clone https://github.com/cyyr1l/info-h419-clickhouse.git
+cd info-h419-clickhouse
+cp <download folder>/*-TPC-DI-Tool.zip tools/
+\end{lstlisting}
+
+\textbf{2. Start ClickHouse.}
+\begin{lstlisting}[style=bash]
+cd docker && docker compose up -d && cd ..
+docker compose -f docker/docker-compose.yml ps    # infoh419-clickhouse must be healthy
+\end{lstlisting}
+
+\textbf{3. Generate the data} into \path{data/tpcdi/sf10/}, the Staging
+Area, which must never be modified. The first run also builds the DIGen
+image.
+\begin{lstlisting}[style=bash]
+python3 part2-tpcdi/scripts/gen_data.py --sf 10
+\end{lstlisting}
+
+\textbf{4. One Benchmark Run}: clean start, Initialization, Historical
+Load, IU1, IU2 and the audit, without any manual step.
+\begin{lstlisting}[style=bash]
+python3 part2-tpcdi/scripts/run_pipeline.py --sf 10
+\end{lstlisting}
+The last line names the number of failed audit tests. The generated data
+makes a few tests fail whatever the implementation
+(Section~\ref{sec:validation}); Table~\ref{tab:repro-audit} lists the
+failures to expect. The results go to
+\path{part2-tpcdi/results/sf10/<run_id>/}: \path{summary.json} (phase
+times, throughputs, \code{TPC\_DI\_RPS} and the audit result),
+\path{steps.csv}, \path{audit.csv}, \path{rowcounts.csv},
+\path{environment.json} and \path{dimessages.csv}.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Audit failures to expect, all caused by the generated data.}
+\label{tab:repro-audit}
+\begin{tabularx}{\textwidth}{c c L}
+\toprule
+\textbf{SF} & \textbf{Failed tests} & \textbf{Tests} \\
+\midrule
+10  & 1 & DimCustomer age range alerts (batch 2) \\
+20  & 4 & FactWatches row count (batch 1), FactWatches active watches (batches 1 to 3) \\
+50  & 7 & the 4 of SF-20, DimCustomer age range alerts (batches 2 and 3), DimCustomer row count (batch 1) \\
+100 & 9 & the 7 of SF-50, FactWatches row count (batches 2 and 3) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{5. Our campaign}: SF-10, 20, 50 and 100, five runs each.
+\path{run_series.py} first checks the machine (no other container, free
+disk and memory) and refuses to start otherwise; \code{-{}-check} only runs
+these checks. Do not use the computer during the series.
+\begin{lstlisting}[style=bash]
+for N in 10 20 50 100; do python3 part2-tpcdi/scripts/gen_data.py --sf $N; done
+python3 part2-tpcdi/scripts/run_series.py --sf 10 20 50 100 --check
+python3 part2-tpcdi/scripts/run_series.py --sf 10 20 50 100
+\end{lstlisting}
+The tables of a series go to \path{part2-tpcdi/results/series/<id>/}
+(\path{series.csv}, \path{summary.csv}, \path{memory.csv}). Our campaign is
+\path{series/20261203-012618}.
+
+\subsection*{Expected time and disk use}
+Table~\ref{tab:repro-times} gives the values of our campaign on the
+benchmark machine (Section~\ref{sec:sut}). One run includes the clean
+start, the two clock-drift measurements (2~minutes in all) and the audit.
+On our macOS laptop, the generation of SF-10 took 26\,s and $E_H$ was
+21\,s, so other machines can differ noticeably.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Generation, size and run time per SF (campaign of 3~December).}
+\label{tab:repro-times}
+\begin{tabular}{rrrrrr}
+\toprule
+\textbf{SF} & \textbf{Generation} & \textbf{Raw files} & \textbf{Database} & \textbf{One run} & \textbf{$E_H$ (median)} \\
+\midrule
+10  & 14\,s & 0.96\,GiB & 0.63\,GiB & 2.4\,min & 13.2\,s \\
+20  & 20\,s & 1.91\,GiB & 1.28\,GiB & 2.6\,min & 23.4\,s \\
+50  & 38\,s & 4.80\,GiB & 3.23\,GiB & 3.4\,min & 58.3\,s \\
+100 & 83\,s & 9.6\,GiB  & 6.44\,GiB & 5.1\,min & 145.3\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection*{Development options and tests}
+\code{-{}-no-cold-reset}, \code{-{}-audit-each-batch} and \code{-{}-until hl}
+(or \code{iu1}) speed up development runs; a measured run never uses them.
+The tests listed in the \path{README.md} (timing module, clusters B and C,
+audit queries) run in throwaway databases in a few seconds each.
+
+\subsection*{Common problems}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.6cm} L}
+\toprule
+\textbf{Symptom} & \textbf{Cause and fix} \\
+\midrule
+\texttt{no *TPC-DI-Tool.zip in tools/} & Download the TPC-DI tools (step~1). \\
+\texttt{No DIGen output in data/tpcdi/sf10} & Run \texttt{gen\_data.py -{}-sf 10} first (step~3). \\
+\texttt{data/tpcdi/sf10 already exists} & The data set is already there. DIGen is deterministic: delete the folder only to regenerate it. \\
+\path{run_series.py} prints \texttt{NOT STARTED} & It names the cause: stop the other containers, close applications or free some disk. \\
+A run finds no source files although \path{gen_data.py} succeeded & The ClickHouse container was created from another copy of the repository and mounts its \path{data/} folder: \texttt{cd docker \&\& docker compose up -d -{}-force-recreate}. \\
+A negative official $E_I$ or a failed \texttt{gap\_check} in \path{summary.json} & The realtime clock of WSL2 stepped back during the phase: use the monotonic values (Section~\ref{sec:sut}). \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 \section{Changes to the TPC-DI SQL}
 \label{app:sql}
