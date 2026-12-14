@@ -36,7 +36,7 @@ Our results are *derived from TPC-DI*, not official TPC results. Every deviation
 - **3 Dec (campaign night): the realtime clock steps by 2.72 s.**
   - The factor was 1.0999 in all 40 measurements of the campaign, within ±0.00004 over 65 minutes.
   - We compared the start times of consecutive steps (realtime) with their durations (`perf_counter`). The realtime clock is pulled back by exactly 2.72 s every 13 to 34 s.
-  - A phase time read from two `now64()` timestamps is therefore off by up to one step. EI1 came out as −0.6 s and −0.8 s in two SF 10 runs, and 16 of the 60 phase checks of section 4.2 failed.
+  - A phase time read from two `now64()` timestamps is therefore off by up to one step. EI1 came out as −0.6 s and −0.8 s in two SF 10 runs, and 22 of the 60 phase checks of section 4.2 failed (SF 10: 7, SF 20: 2, SF 50: 4, SF 100: 9).
   - Long phases average the steps out: at SF 100 the median EH is 146.1 s official and 145.3 s monotonic.
   - Decision: the main phase times come from the monotonic clock (section 4.1).
   - After the next restart (3 Dec, 11:20) the factor was 1.068: it changes with every boot.
@@ -276,7 +276,7 @@ The spec only times phases. To see which steps dominate, the orchestrator also t
   - At SF 10 and 20 the monotonic EH spread is under 4 %. The official EH spread of 22 % at SF 10 comes from the clock steps.
   - The larger spreads come from reading files from the disk, as in the variability check:
     - SF 50, run 2: loading `stg_WatchHistory` took 10.7 s, against 1.9 s in the other runs.
-    - SF 100, runs 2 and 3: IU1 took 35.7 s and 23.8 s, against about 12 s. One step, `cluster_b_prepare_incremental.sql`, took 22.7 s and 8.4 s, against 2.5 s. Its queries waited on disk reads (for example `_bi_prospect_seed`: 40.9 s of disk read time across threads, for 565 MiB) while ClickHouse held 0.4 GiB and Windows had 1.5 to 1.7 GB of free RAM.
+    - SF 100, runs 2 and 3: IU1 took 35.7 s and 23.8 s, against about 12 s. One step, `cluster_b_prepare_incremental.sql`, took 22.7 s and 8.3 s, against 2.4 to 2.8 s. Its queries waited on disk reads (for example `_bi_prospect_seed`: 40.9 s of disk read time across threads, for 565 MiB) while ClickHouse held 0.4 GiB and Windows had 1.5 to 1.7 GB of free RAM.
 
 ## 5. Settings and failures
 - **Settings:** one settings profile for the whole DI application, the same for every SF and every run, and versioned in git.
