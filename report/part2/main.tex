@@ -200,7 +200,7 @@ macOS and Windows (WSL2).
 \textbf{Component} & \textbf{Version and role} \\
 \midrule
 Database & ClickHouse 26.8.24.9, the LTS release pinned for both parts, in Docker Compose. It also reads the source files: the folder \path{data/} is mounted read-only in its \path{user_files} folder, so \code{file()} parses them on the server. \\
-Data generator & DIGen 1.1.0 with PDGF 2.5, on Java~8 (Eclipse Temurin) in its own Docker image. The image is built from the zip of the TPC-DI tools, which is not in the repository: the PDGF licence forbids redistribution. \\
+Data generator & DIGen 1.1.0 with PDGF v2.5 (build 1343, as \path{digen_report.txt} reports it), on Java~8 (Eclipse Temurin) in its own Docker image. The image is built from the zip of the TPC-DI tools, which is not in the repository: the PDGF licence forbids redistribution. \\
 Orchestrator and loaders & Python 3.10 or later (3.12 on the benchmark machine), standard library only. It sends every statement to ClickHouse over HTTP. \\
 Transformations & SQL files, one per target table or small group of tables, with three query parameters: the batch folder, the BatchID and the Batch Date. \\
 \bottomrule
@@ -243,7 +243,10 @@ one staging table named after it: \code{stg\_Trade}, \code{stg\_CustomerMgmt},
 and so on. The Staging Area itself is never modified (\S2.4.4), and every
 load runs inside a timed phase, because Initialization may not read the
 source files (\S7.2.3.4). A staging table is emptied (\code{TRUNCATE}) at
-the start of each batch that loads it. Most staging tables are typed. The
+the start of each batch that loads it, except \code{stg\_DailyMarket}: the
+incremental \code{FactMarketHistory} step needs the earlier batches for its
+52-week window, so it only replaces the rows of its own batch
+(cluster~D). Most staging tables are typed. The
 cluster~B ones keep raw \code{Nullable(String)} values and leave the casts
 to the SQL: the SCD2 rules of \code{DimCustomer} must tell a field that is
 absent from an XML action (keep the previous value) from a field that is
@@ -262,7 +265,7 @@ present but empty (clear it).
 \textbf{Format} & \textbf{Files} & \textbf{How it is loaded} \\
 \midrule
 \texttt{|}-delimited text & \path{Date.txt}, \path{Time.txt}, the reference files, \path{Trade.txt}, \path{TradeHistory.txt}, \path{CashTransaction.txt}, \path{HoldingHistory.txt}, \path{DailyMarket.txt}, \path{WatchHistory.txt}, \path{Customer.txt}, \path{Account.txt}
-  & \code{INSERT ... SELECT} from \code{file()} in the CSV format, with the delimiter \texttt{|}, quotes off, no trimming, an empty field as \code{NULL}, and no row allowed to fail. The CSV format rather than TSV, because the lines end with CR+LF. \\
+  & \code{INSERT ... SELECT} from \code{file()} in the CSV format with the delimiter \texttt{|}. Most loads also turn quotes off, keep spaces, read an empty field as \code{NULL} and let no row fail; the loads of \path{DailyMarket.txt} and \path{WatchHistory.txt} only set the delimiter, which gives the same data, since their fields are numbers, dates and symbols. The CSV format rather than TSV, because the lines end with CR+LF. \\
 CSV & \path{Prospect.csv}, \path{HR.csv}
   & The same, with a comma as delimiter. \path{Prospect.csv} is the only file with quoted fields (\texttt{"Toys ""R"" Us"}, 48 rows at SF-10), so quotes are on for it only. \\
 XML & \path{CustomerMgmt.xml} (Batch1)
@@ -439,10 +442,12 @@ The rules that needed care:
 
 At SF-10 the counts match DIGen's audit files: 14{,}239 brokers,
 5{,}000 companies, 457{,}025 financial rows, and 8{,}658 security versions
-for 8{,}000 SEC records. All 35 cluster~A tests of the audit pass. Cluster~A
-takes 1.3\,s of the Historical Load at SF-10 and 6.7\,s at SF-100 (medians
-of five runs), 5.3\,s of which is reading and cutting the \path{FINWIRE}
-files.
+for 8{,}000 SEC records. All 44 audit rows on the cluster~A tables
+(38 distinct tests on \code{DimBroker}, \code{DimCompany},
+\code{DimSecurity} and \code{Financial}) are OK. Cluster~A
+takes 1.3\,s of the Historical Load at SF-10 and 6.6\,s at SF-100 (medians
+of the per-run sums over five runs), 5.3\,s of which is reading and
+cutting the \path{FINWIRE} files.
 
 \subsubsection{Cluster B: DimCustomer, DimAccount, Prospect}
 % Writer: Anabelle (role 3).
@@ -1122,10 +1127,12 @@ cd info-h419-clickhouse
 cp <download folder>/*-TPC-DI-Tool.zip tools/
 \end{lstlisting}
 
-\textbf{2. Start ClickHouse.}
+\textbf{2. Start ClickHouse.} Create \path{data/} first: otherwise, on Linux
+and WSL2, Docker creates it as root and \path{gen_data.py} cannot write
+into it.
 \begin{lstlisting}[style=bash]
-cd docker && docker compose up -d && cd ..
-docker compose -f docker/docker-compose.yml ps    # infoh419-clickhouse must be healthy
+mkdir -p data
+docker compose -f docker/docker-compose.yml up -d --wait
 \end{lstlisting}
 
 \textbf{3. Generate the data} into \path{data/tpcdi/sf10/}, the Staging
@@ -1218,6 +1225,7 @@ audit queries) run in throwaway databases in a few seconds each.
 \textbf{Symptom} & \textbf{Cause and fix} \\
 \midrule
 \texttt{no *TPC-DI-Tool.zip in tools/} & Download the TPC-DI tools (step~1). \\
+\texttt{PermissionError} from \path{gen_data.py} (Linux, WSL2) & Docker created \path{data/} as root because it did not exist when ClickHouse started: \texttt{sudo chown -R \$USER data}, and create \path{data/} before starting ClickHouse next time (step~2). \\
 \texttt{No DIGen output in data/tpcdi/sf10} & Run \texttt{gen\_data.py -{}-sf 10} first (step~3). \\
 \texttt{data/tpcdi/sf10 already exists} & The data set is already there. DIGen is deterministic: delete the folder only to regenerate it. \\
 \path{run_series.py} prints \texttt{NOT STARTED} & It names the cause: stop the other containers, close applications or free some disk. \\
