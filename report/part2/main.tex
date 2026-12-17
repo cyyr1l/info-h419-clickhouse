@@ -123,27 +123,72 @@ Our results are derived from TPC-DI and are not official TPC benchmark results~\
 % Writer: Anabelle (role 3).
 
 \subsection{Business Scenario}
-\todo{brokerage firm and its source systems}
-% The brokerage firm and its sources: OLTP database, customer management
-% system (XML extract), financial newswire (FINWIRE), HR file, prospect
-% list (Clause~1)~\cite{r1,r2}.
+TPC-DI models a retail brokerage firm that brings together operational and
+external data for analysis~\cite{r1,r2}. Its warehouse combines customers,
+accounts and trades with company information, security prices and marketing
+prospects. The integration problem is not only to copy records: business
+identifiers must be resolved across sources, derived attributes calculated,
+and the history of changing dimensions preserved.
+
+The sources represent several independent systems. The operational database
+provides trades, cash transactions, holdings and watch events. The customer
+management system supplies customer and account actions in an XML extract.
+FINWIRE provides company, security and financial records; an HR file provides
+broker information; and a prospect list supplies demographic and marketing
+attributes. Reference files provide dates, times, statuses, industries, trade
+types and tax rates. These sources must be integrated in dependency order so
+that facts can refer to the appropriate dimension versions.
 
 \subsection{Source Data and Staging Area}
-\todo{file formats, batches, CDC}
-% File formats: CSV, pipe-delimited, XML, fixed-width FINWIRE records.
-% The three batches (Batch1 historical, Batch2 and Batch3 incremental),
-% the CDC_FLAG / CDC_DSN fields of the incremental files (\S2.2--2.3).
+DIGen produces three batches at a selected scale factor. Batch1 contains the
+historical data. Batch2 and Batch3 each represent a subsequent daily update.
+The inputs use several formats: comma-separated and pipe-delimited files,
+XML business events, and fixed-width FINWIRE records. The staging tables
+separate reading these formats from applying warehouse transformation rules.
+Raw fields can therefore be inspected before conversion and enrichment.
+
+Incremental files such as \path{Customer.txt} and \path{Account.txt} include
+\code{CDC\_FLAG} and \code{CDC\_DSN}. The flag distinguishes inserts
+(\code{I}) from updates (\code{U}); the sequence number orders changes
+within the batch. Several records may concern the same business identifier.
+For these two files, the latest record is a full snapshot, including cleared
+optional fields. This differs from historical XML actions, where an omitted
+field means that the previous value must be retained. \path{BatchDate.txt}
+provides the date used for the incremental dimension versions and alerts.
 
 \subsection{Data Warehouse Model}
-\todo{dimensions, facts, history tracking}
-% Dimensions, facts and reference tables; history-tracking (type 2)
-% dimensions (\S4.4.1); the DImessages and Audit tables (Clause~3).
+The target model includes calendar, broker, company, security, customer,
+account and trade dimensions. Its fact tables describe cash balances,
+holdings, daily market history and customer watches. \code{Financial}
+stores company financial observations, while reference tables translate
+source codes into their business meanings. \code{Prospect} stores the
+marketing population and identifies prospects who are also active customers.
+
+History-tracking dimensions use type~2 changes: successive versions retain
+the same natural key but receive different surrogate keys and validity
+periods. Facts must resolve their dimension keys using the required business
+date rather than always selecting the latest version. Section~\ref{sec:schema}
+describes the physical design and the customer/account implementation.
+Two additional tables support verification. \code{Audit} holds expected
+values supplied by DIGen; \code{DImessages} records status messages, business
+alerts, validation counts and phase completion records.
 
 \subsection{Benchmark Phases and Metric}
-\todo{phases of a benchmark run}
-% Initialization, Historical Load, Incremental Updates 1 and 2, Automated
-% Audit (\S7.2), in a few lines. The metric is defined in
-% Section~\ref{sec:metric}.
+A run initializes the database and then performs the Historical Load,
+Incremental Update~1 and Incremental Update~2, corresponding to Batch1,
+Batch2 and Batch3. Batch validation is performed at the prescribed boundaries,
+and an automated audit checks the resulting warehouse. The benchmark also
+includes data visibility checks. Section~\ref{sec:validation} distinguishes
+these checks and their outcomes.
+
+The throughput metric combines Historical Load throughput with the lower of
+the two incremental throughputs. Each incremental elapsed time has a
+1800\,s minimum in that calculation, so a short incremental phase does not
+receive credit for finishing below that floor. We also report elapsed times
+and unfloored throughputs to show the actual incremental performance.
+The formula and our timing choices are given in Section~\ref{sec:metric}.
+Our measurements are derived from TPC-DI and are not official TPC benchmark
+results.
 
 % =====================================================================
 \section{Architecture}
@@ -179,14 +224,81 @@ Our results are derived from TPC-DI and are not official TPC benchmark results~\
 \subsection{Data Warehouse Schema, SCD2 and Surrogate Keys}
 \label{sec:schema}
 % Writer: Anabelle (role 3).
-\todo{table engines, sorting keys and data types}
-% No column added or removed (\S3.4.5). MessageDateAndTime as
-% DateTime64(3), because CURRENT_TIMESTAMP only has 1-second precision.
+The warehouse DDL follows the specified target columns, with helper state
+kept in separate staging and auxiliary tables rather than added to the
+warehouse schema. Identifiers and surrogate keys use \code{UInt64}, batch
+identifiers \code{UInt32}, text \code{String}, and flags \code{Bool}.
+Optional attributes are explicitly \code{Nullable}. Monetary amounts and
+rates use fixed-point decimals: for example, trade prices use
+\code{Decimal(8,2)}, cash balances \code{Decimal(15,2)}, and tax rates
+\code{Decimal(6,5)}. Date columns use \code{Date32}. The timestamp in
+\code{DImessages} uses \code{DateTime64(3)} and is populated with
+\code{now64(3)}, because second-resolution timestamps are too coarse for
+phase timing.
 
-\todo{SCD2 and surrogate keys}
-% Window functions in the historical load; rebuild + EXCHANGE TABLES in the
-% incremental batches; DimTrade as a ReplacingMergeTree without a version
-% column, read with FINAL. Surrogate keys without SERIAL/IDENTITY.
+Most targets use \code{MergeTree}. Their sorting keys group records by the
+identifiers and dates used in lookups. Table~\ref{tab:schema-keys} gives
+representative examples from the implemented DDL. Sorting does not enforce
+uniqueness: development checks and the audit must verify the logical keys.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Representative engines and sorting keys in the warehouse DDL.}
+\label{tab:schema-keys}
+\begin{tabularx}{\textwidth}{l l L}
+\toprule
+\textbf{Table} & \textbf{Engine} & \textbf{Sorting key} \\
+\midrule
+\code{DimCustomer} & \code{MergeTree} & \code{(CustomerID, EffectiveDate, SK\_CustomerID)} \\
+\code{DimAccount} & \code{MergeTree} & \code{(AccountID, EffectiveDate, SK\_AccountID)} \\
+\code{Prospect} & \code{MergeTree} & \code{AgencyID} \\
+\code{DimCompany} & \code{MergeTree} & \code{(CompanyID, EffectiveDate)} \\
+\code{DimSecurity} & \code{MergeTree} & \code{(Symbol, EffectiveDate)} \\
+\code{FactMarketHistory} & \code{MergeTree} & \code{(SK\_SecurityID, SK\_DateID)} \\
+\code{DimTrade} & \code{ReplacingMergeTree} & \code{TradeID} \\
+\code{FactWatches} & \code{ReplacingMergeTree} & \code{(SK\_CustomerID, SK\_SecurityID)} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Type~2 histories.} Following the dimension-change model of the
+course~\cite{r6}, customer and account versions have \code{EffectiveDate},
+\code{EndDate} and \code{IsCurrent}. Their periods are half-open:
+$[\mathit{EffectiveDate},\mathit{EndDate})$. The previous version ends on
+the day the next one begins, without subtracting a day. Historical customer
+actions are reconstructed in timestamp and source order before selecting
+one final state per customer and day. \code{leadInFrame} supplies the next
+version's start date. Account periods are intersected with customer periods,
+so each account version lies wholly inside the customer version it references.
+
+\textbf{Surrogate keys.} ClickHouse does not generate these keys through
+\code{SERIAL} or \code{IDENTITY} columns. In the Cluster~B Historical Load,
+\code{row\_number()} ordered by natural key and effective date assigns one
+key per customer or account version. Incremental versions receive the old
+maximum key plus \code{row\_number()} over the changed natural keys.
+Existing keys are preserved, including those referenced by older facts.
+This allocation assumes a single writer; it is not a concurrent sequence
+service.
+
+\textbf{Incremental publication.} Cluster~B builds replacement tables
+containing the retained history, closed former current versions and new
+versions. Closing a version changes its \code{IsCurrent} and \code{EndDate},
+while preserving its original attributes, key and \code{BatchID}. New
+versions start on the Batch Date. The three targets are published through
+\code{EXCHANGE TABLES}. Each exchange is atomic, but the three exchanges
+are not a transaction. The development loader validates the candidates and
+maintains an interrupted-publication marker. The measured orchestrator runs
+the SQL files directly, followed by shared batch validation; those additional
+development-loader guards must not be assumed to run in the campaign.
+
+\textbf{Replacement of current records.} \code{DimTrade} and
+\code{FactWatches} instead use \code{ReplacingMergeTree} without an explicit
+version column. Updates insert replacement rows with the same sorting key.
+Readers requiring the logical current contents use \code{FINAL}, including
+the adapted audit and validation queries. This replacement mechanism differs
+from type~2 customer and account histories, whose old versions must remain
+available.
 
 \subsection{Transformation Rules}
 \label{sec:transformations}
@@ -198,8 +310,98 @@ Our results are derived from TPC-DI and are not official TPC benchmark results~\
 
 \subsubsection{Cluster B: DimCustomer, DimAccount, Prospect}
 % Writer: Anabelle (role 3).
-\todo{cluster B}
-% Source to target mapping and the rules that needed care.
+Cluster~B transforms customer and account records into
+\code{DimCustomer} and \code{DimAccount}, and maintains \code{Prospect}.
+The Historical Load reads \code{stg\_CustomerMgmt}, converted from
+\path{CustomerMgmt.xml}, and \code{stg\_Prospect}, loaded from
+\path{Prospect.csv}. It also uses \code{TaxRate}, \code{DimBroker} and
+\code{DimDate}. Incremental updates replace the XML event source with
+\code{stg\_Customer} and \code{stg\_Account}. Cluster~B completes before
+clusters~C and~D consume its dimension keys.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Main source to target rules of cluster~B.}
+\label{tab:cluster-b-mapping}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.7cm} L}
+\toprule
+\textbf{Target} & \textbf{Source and rule} \\
+\midrule
+\code{DimCustomer} identity and contact fields
+ & Customer source fields; XML patches are accumulated historically, while incremental CDC records supply complete snapshots. Missing or unrecognised gender maps to \code{U}. Phone components are formatted into the target phone strings. \\
+Tax descriptions and rates
+ & National and local tax identifiers looked up in \code{TaxRate}. \\
+Customer demographic enrichment
+ & \code{AgencyID}, \code{CreditRating}, \code{NetWorth} and \code{MarketingNameplate} from the matched prospect. Historical enrichment applies only to the latest customer version. \\
+\code{DimAccount}
+ & Account attributes and natural identifier from account events or CDC; broker key from \code{DimBroker}; customer key and validity interval from the appropriate customer version. \\
+\code{Prospect}
+ & Typed marketing source attributes, computed nameplate, date keys from \code{DimDate}, and \code{IsCustomer} from matching active current customers. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Historical event reconstruction.} XML updates are partial patches.
+An absent field is retained from the preceding event, whereas an explicit
+empty field clears its value. Windowed \code{argMaxIf} aggregates accumulate
+fields independently, ordered by event timestamp and \code{ActionSeq}.
+Wrapping a value in a tuple preserves an explicit clear through aggregation.
+Only after reconstruction are multiple actions on one day consolidated.
+\code{NEW}, \code{UPDCUST} and \code{INACT} generate customer states;
+account-only actions do not create customer versions.
+
+Account history needs a second step. An account's own changes are not the
+only version boundaries: a customer change also changes the customer
+surrogate key to which the account must point. Intersecting both histories
+splits account periods accordingly, including historical periods of closed
+accounts. An account is inactive if its own state or the referenced customer
+state is inactive. Section~\ref{sec:schema} explains the resulting periods
+and surrogate keys.
+
+\textbf{Prospect matching and marketing fields.} Matching uses uppercase
+last name, first name, both address lines and postal code. A missing optional
+second address line is treated like an empty one; spaces are preserved.
+The development checks reject ambiguous prospect identities rather than
+arbitrarily selecting a match. Marketing tags are concatenated with
+\code{+} in the order \code{HighValue}, \code{Expenses}, \code{Boomer},
+\code{MoneyAlert}, \code{Spender}, \code{Inherited}; no applicable tag gives
+\code{NULL}. \code{IsCustomer} is calculated after the customer load, using
+active current customers.
+
+\textbf{Incremental changes.} The greatest \code{CDC\_DSN} selects the
+complete customer or account snapshot, including null values. An insert
+followed by an update on the same day therefore produces one final daily
+version. Prospect rows are merged by \code{AgencyID}; rows absent from the
+new input are retained. The record date follows each source occurrence,
+while the update date changes for an insertion or a changed source attribute,
+not solely for a change of \code{IsCustomer}.
+
+Customer enrichment is recalculated from the retained prospect population.
+A demographic change can create a customer version even without a customer
+CDC record. Each customer version change propagates to its current accounts.
+If an account also has a direct CDC update, these causes are consolidated
+into one new account version. Inactive customers force their current accounts
+to the inactive state. The preparation, customer, account and prospect SQL
+files run before publication and before downstream fact transformations.
+
+\textbf{Alerts and verification.} Business alerts are counted from the
+source, before daily consolidation. Historical alerts are evaluated for
+\code{NEW} customer actions; incremental alerts are evaluated for every
+\code{I} or \code{U} customer record. Invalid tiers generate
+`Invalid customer tier'. A DOB before the Batch Date minus 100 calendar
+years, or after the Batch Date, generates `DOB out of range'. These rules
+are not changed to force agreement with DIGen's counters. The development
+metadata check reports DOB counter disagreements without stopping the load;
+the final audit still reports the mismatch, as discussed in
+Section~\ref{sec:validation}.
+
+Synthetic integration tests exercise patch reconstruction, clearing of
+optional fields, daily consolidation, prospect changes, account cascades,
+key preservation and exact source-row alerts. They also exercise the
+additional failure and retry guards of the development loader. These tests
+complement the complete campaign audit; passing them does not imply that
+every official audit check passed on generated data.
 
 \subsubsection{Cluster C: DimTrade, FactCashBalances, FactHoldings}
 % Writer: Bao Anh (role 2). Notes: docs/tpcdi-cluster-c.md.
@@ -1308,9 +1510,37 @@ hides the speed of the incremental phases behind its 1800\,s floor
 clock and the step times were all needed to give results that we can
 explain.
 
-\todo{Anabelle: UPDATE and SCD2, XML and fixed-width sources}
-% UPDATE and SCD2, XML and fixed-width sources. Link to the course
-% chapter on dimension changes (dw04)~\cite{r6}.
+Type~2 dimension changes also explain part of the incremental cost.
+The course distinguishes overwriting a value from preserving its
+history~\cite{r6}. Customer and account changes require the latter: a new
+version has its own surrogate key and validity period, and old facts must
+retain their references. A customer update can therefore create account
+versions even without direct account updates. Our replacement-table approach
+expresses these operations as scans and inserts, but copies existing history
+as well as adding new versions. Its cost can consequently grow with the
+warehouse even when a daily batch is small. A future optimisation could
+reduce the amount of unchanged history processed, provided it preserves the
+same keys, intervals and publication semantics.
+
+The publication boundary remains a limitation. Each exchange of a Cluster~B
+table is atomic, but exchanging the customer, account and prospect tables
+does not provide a cross-table transaction. Downstream transformations run
+only after the publication step completes. The development loader adds
+candidate validation and a marker to block retries after interrupted
+publication, but the campaign orchestrator executes the SQL files directly.
+Passing the visibility checks therefore does not demonstrate general
+transactional isolation or automatic recovery from a partial publication.
+
+The source formats required equally careful treatment. XML customer actions
+are partial patches: an omitted field preserves its previous value, while
+an explicit empty field clears it. Incremental customer and account records
+are full snapshots, so carrying values forward there would be incorrect.
+FINWIRE requires fixed-width parsing before relational transformations can
+begin. Separating source conversion from warehouse rules made these
+semantics easier to test. The XML conversion is also part of the measured
+Historical Load, not free preprocessing
+(Section~\ref{sec:steptimes}). These cases show why correct source semantics
+and history reconstruction matter alongside bulk throughput.
 
 % =====================================================================
 \section{Conclusion}
