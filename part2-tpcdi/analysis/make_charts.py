@@ -14,13 +14,15 @@ BLUE, ORANGE, AQUA, YELLOW, GREY = "#257de0", "#f47230", "#00b894", "#f2a600", "
 CL_COLOR = {"A": BLUE, "B": ORANGE, "C": AQUA, "D": YELLOW, "Other": GREY}
 CL_NAME = {"A": "Cluster A (reference, DimCompany, DimSecurity, Financial)", "B": "Cluster B (DimCustomer, DimAccount, Prospect)",
            "C": "Cluster C (DimTrade, FactCashBalances, FactHoldings)", "D": "Cluster D (FactMarketHistory, FactWatches)",
-           "Other": "DDL, status messages, batch validation"}
+           "Other": "Status messages, batch validation"}
 plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 9, "axes.edgecolor": TEXT2, "axes.labelcolor": TEXT,
                      "xtick.color": TEXT2, "ytick.color": TEXT2, "axes.spines.top": False, "axes.spines.right": False,
                      "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.6, "axes.axisbelow": True,
                      "legend.frameon": False, "savefig.bbox": "tight", "pdf.fonttype": 42})
 
-series = list(csv.DictReader(open(next(RES.glob("series/*/series.csv")))))
+SERIES = RES / "series" / (sys.argv[3] if len(sys.argv) > 3 else "20261203-012618")
+series = list(csv.DictReader(open(SERIES / "series.csv")))
+RUN_IDS = {r["run_id"] for r in series}
 def runs_of(sf): return [r for r in series if int(r["sf"]) == sf]
 def cluster(step):
     s = step.lower()
@@ -32,6 +34,7 @@ def cluster(step):
 def hl_by_cluster(sf):
     per = collections.defaultdict(list)
     for f in sorted(RES.glob(f"sf{sf}/*/steps.csv")):
+        if f.parent.name not in RUN_IDS: continue
         acc = collections.Counter()
         for s in csv.DictReader(open(f)):
             if s["phase"] == "HL": acc[cluster(s["step"])] += float(s["elapsed_s"])

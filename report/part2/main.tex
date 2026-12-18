@@ -332,10 +332,10 @@ each of the three batches, at SF-3 and SF-10.
 
 \subsubsection{Cluster D: FactWatches, FactMarketHistory}
 % Writer: Paula (role 4).
-Cluster~D loads the two fact tables about the market: the daily prices of
-every security (\code{FactMarketHistory}, \S4.5.11) and the securities
-that customers follow (\code{FactWatches}, \S4.5.12). It reads two source
-files, \path{DailyMarket.txt} and \path{WatchHistory.txt}, and looks up
+Cluster~D loads the two fact tables about the market:
+\code{FactMarketHistory} (\S4.5.11) holds the daily prices of every
+security, and \code{FactWatches} (\S4.5.12) the securities that customers
+follow. It reads two source files, \path{DailyMarket.txt} and \path{WatchHistory.txt}, and looks up
 dimensions of the other clusters: \code{DimDate}, \code{DimSecurity},
 \code{DimCompany} and \code{Financial} (cluster~A), and \code{DimCustomer}
 (cluster~B). It therefore runs after clusters~A and~B in every phase.
@@ -585,9 +585,10 @@ securities that never appear in the FINWIRE files. On those dates there
 is no version of \code{DimSecurity} for the watch to point to, so the
 watch cannot be loaded, and the table ends up with fewer rows and fewer
 active watches than DIGen counts. We tried giving these watches the first
-version of their security instead. This did not fix any of the count tests,
-and it made the test `FactWatches SK\_SecurityID' fail at SF-100, because
-that test only accepts the version that is valid on the date of the watch.
+version of their security instead. At SF-100 this did not fix the count tests, because of the 623 watches on
+missing securities, and it would make the test `FactWatches SK\_SecurityID'
+fail at every SF, because that test only accepts the version that is valid
+on the date of the watch.
 We therefore removed it, and the watches stay out of the table.
 
 % =====================================================================
@@ -1022,7 +1023,7 @@ SF-100.
 \centering
 \includegraphics[width=\textwidth]{fig_hl_clusters.pdf}
 \caption{Time of the Historical Load per cluster and SF: sum of the step
-times, median of five runs. Grey: DDL, status messages and batch
+times, median of five runs. Grey: status messages and batch
 validation.}
 \label{fig:hl-clusters}
 \end{figure}
@@ -1076,7 +1077,7 @@ slowest step of cluster~B, but it is very stable: its time changes by
 less than 3\,\% between runs.
 
 Reading the raw files into the staging tables is also expensive: it
-takes 38 to 42\,\% of the Historical Load up to SF-50, and 49\,\% at
+takes 38 to 42\,\% of the Historical Load up to SF-50, and 46\,\% at
 SF-100. At SF-100, two files are read much more slowly than the rest, and
 their speed changes from one run to another. \path{DailyMarket.txt} is
 read at 51 to 126\,MiB/s and \path{WatchHistory.txt} at 94 to
@@ -1086,7 +1087,7 @@ these two loads (Section~\ref{sec:anomalies}).
 
 The incremental phases look different. At SF-100, cluster~B takes 41 to
 46\,\% of each phase, cluster~D 39 to 42\,\% and the batch validation 12
-to 13\,\%. Cluster~C needs less than 0.4\,s, and cluster~A has nothing to
+to 13\,\%. Cluster~C needs less than 0.5\,s, and cluster~A has nothing to
 do, because Batch2 and Batch3 contain no FINWIRE or reference files. What
 stands out is that the incremental steps read the whole history, not
 just the new batch. \code{FactMarketHistory} reads 59.8~million rows to
@@ -1443,7 +1444,7 @@ query. A script generates random data warehouses with injected errors,
 runs the original query on DuckDB and our port on ClickHouse, and compares
 the result of every test. On 80 random databases, every test gave the same
 result. A second, smaller test runs batch~0 and a toy Batch1 on stub tables
-and checks 20 expected values.
+and checks 19 expected values.
 
 
 \end{document}
