@@ -187,8 +187,6 @@ the two incremental throughputs. Each incremental elapsed time has a
 receive credit for finishing below that floor. We also report elapsed times
 and unfloored throughputs to show the actual incremental performance.
 The formula and our timing choices are given in Section~\ref{sec:metric}.
-Our measurements are derived from TPC-DI and are not official TPC benchmark
-results.
 
 % =====================================================================
 \section{Architecture}
@@ -264,8 +262,8 @@ uniqueness: development checks and the audit must verify the logical keys.
 
 \textbf{Type~2 histories.} Following the dimension-change model of the
 course~\cite{r6}, customer and account versions have \code{EffectiveDate},
-\code{EndDate} and \code{IsCurrent}. Their periods are half-open:
-$[\mathit{EffectiveDate},\mathit{EndDate})$. The previous version ends on
+\code{EndDate} and \code{IsCurrent}. Their periods are half-open: \code{EffectiveDate} is included and
+\code{EndDate} is excluded. The previous version ends on
 the day the next one begins, without subtracting a day. Historical customer
 actions are reconstructed in timestamp and source order before selecting
 one final state per customer and day. \code{leadInFrame} supplies the next
