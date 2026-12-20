@@ -50,8 +50,8 @@ info-h419-clickhouse/
 │   │   └── audit/             # audit query (Appendix A), batch validation (B), data visibility (C), audit loader
 │   ├── tests/                 # tests of cluster B and of the audit queries
 │   ├── results/               # our campaign: one folder per run (sf<SF>/<run_id>/) and per series (series/<id>/)
-│   └── analysis/              # charts of the report (in progress)
-├── report/                    # output folder of the charts (report/part1/figures/); the reports are submitted as PDF
+│   └── analysis/              # make_charts.py: the charts of the report
+├── report/                    # Part I: output folder of the charts (part1/figures/); Part II: LaTeX source and charts (part2/); the reports are submitted as PDF
 └── tools/                     # TPC-DS Tools v4.0.0 (TPC licence, see tools/README.md); the TPC-DI tools go here, not in Git
 ```
 
@@ -380,7 +380,23 @@ and the audit.
 The largest query uses 0.9, 2.1, 4.3 and 7.8 GiB at SF 10, 20, 50 and 100. At SF 100, WSL2 used up to
 10.6 GB, page cache excluded. The raw files and the databases of the four SFs take about 30 GB.
 
-### 6. Tests
+### 6. Charts and report
+
+The four charts of the report's Results section are generated from the results folders, without
+ClickHouse. The script needs `matplotlib`:
+
+```bash
+python3 -m venv .venv             # on Debian/Ubuntu, this needs: sudo apt install python3-venv
+.venv/bin/pip install matplotlib
+.venv/bin/python part2-tpcdi/analysis/make_charts.py part2-tpcdi/results report/part2
+```
+
+It reads our campaign (`series/20261203-012618`) and writes `fig_*.pdf`, which the report includes, and
+`fig_*.png` to `report/part2/`. To chart another series, add its id as a third argument. The source of the
+report is `report/part2/main.tex`; we compile it with [Tectonic](https://tectonic-typesetting.github.io)
+(`tectonic main.tex` in that folder).
+
+### 7. Tests
 
 ```bash
 python3 part2-tpcdi/scripts/timing.py --self-test              # the timing module, on a fake run
