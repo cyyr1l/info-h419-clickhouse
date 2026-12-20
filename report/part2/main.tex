@@ -108,14 +108,57 @@
 \label{sec:intro}
 % Writer: report editor (Bao Anh). Written last.
 
-\todo{introduction, written last}
-% - Goal of Part II: build an ETL that loads the TPC-DI data warehouse into
-%   ClickHouse (historical load and two incremental batches) and measure it.
-% - What we built, in two sentences: ELT inside ClickHouse, driven by a
-%   Python orchestrator (Section 3).
-% - The main results, in two sentences.
-% - Structure of the report.
-% - Keep this sentence (TPC fair use policy):
+In Part~I, we measured how fast ClickHouse answers the analytical queries
+of TPC-DS. Part~II looks at the other side of a data warehouse: loading
+it. TPC-DI~\cite{r1,r2} is the TPC benchmark for data integration. It
+models a brokerage firm whose data warehouse is filled from several source
+systems: first with a Historical Load, then with two daily Incremental
+Updates. An automated audit then checks the result
+(Section~\ref{sec:tpcdi}). Our goal was to build this data integration
+application on ClickHouse, to validate it with the audit, and to measure
+it at several scale factors (SFs).
+
+\textbf{What we built.} The application is an ELT inside ClickHouse~26.8
+(Section~\ref{sec:architecture}). The source files are loaded unchanged
+into staging tables, and one SQL file per target table transforms them
+into the 18 tables of the data warehouse. A Python orchestrator performs a
+whole Benchmark Run with one command: it runs and times every step, and
+ends with the audit (Sections~\ref{sec:implementation}
+and~\ref{sec:validation}).
+
+\textbf{What we measured.} We ran SF-10, SF-20, SF-50 and SF-100 five
+times each on one desktop machine (Section~\ref{sec:methodology}). The
+main results, as medians of the five runs, are the following
+(Section~\ref{sec:results}):
+\begin{itemize}
+  \item The Historical Load takes 13.2\,s at SF-10 (16~million rows) and
+    145.3\,s at SF-100 (161~million rows), which is 1.1 to 1.4~million
+    rows per second.
+  \item Each Incremental Update takes 1.8\,s at SF-10 and 11 to 13\,s at
+    SF-100, far below the limit of 3600\,s. It processes 18 to 32 times
+    fewer rows per second than the Historical Load, however, because its
+    steps read the whole history and not only the new batch.
+  \item The metric, TPC\_DI\_RPS, grows from 6{,}731 at SF-10 to 20{,}414
+    at SF-100.
+  \item The audit passes 257 of its 258 checks at SF-10 and 249 at SF-100.
+    Every failure comes from the generated data, not from our application.
+\end{itemize}
+Measuring turned out to be a result in itself. The clock of our virtual
+machine steps back by 2.72\,s every 13 to 34\,s, so the official phase
+times, which are read from timestamps, can be wrong by that amount. Our
+main results therefore come from a monotonic clock
+(Section~\ref{sec:timing}).
+
+\textbf{Structure.} Section~\ref{sec:tpcdi} presents TPC-DI.
+Sections~\ref{sec:architecture} and~\ref{sec:implementation} describe the
+architecture and the implementation, one cluster of tables at a time.
+Section~\ref{sec:validation} covers the batch validation, the data
+visibility queries and the audit. Section~\ref{sec:methodology} gives the
+setup and the method, Section~\ref{sec:results} the results, and
+Section~\ref{sec:discussion} discusses whether ClickHouse is a good fit
+for ETL. Section~\ref{sec:conclusion} concludes.
+Appendix~\ref{app:reproduction} explains how to rebuild everything, and
+Appendix~\ref{app:sql} lists our changes to the TPC-DI queries.
 
 Our results are derived from TPC-DI and are not official TPC benchmark results~\cite{r1}.
 
@@ -1799,8 +1842,69 @@ and history reconstruction matter alongside bulk throughput.
 \label{sec:conclusion}
 % Writer: report editor (Bao Anh). Written last.
 
-\todo{conclusion, written last}
-% What worked, what did not, what we would do differently.
+We built a complete TPC-DI data integration application on ClickHouse.
+One command performs a Benchmark Run, from a clean start to the audit, and
+a second machine rebuilt it from the repository alone
+(Appendix~\ref{app:reproduction}).
+
+\textbf{What worked.}
+\begin{itemize}
+  \item \textbf{The bulk load.} ELT inside ClickHouse suits the Historical
+    Load: it processes 1.1 to 1.4~million rows per second, and loads the
+    161~million rows of SF-100 in under two and a half minutes. The large
+    transformations scale linearly with the data
+    (Section~\ref{sec:scaling}).
+  \item \textbf{SQL for every rule.} Window functions build the versions
+    of the history-tracking dimensions and the 52-week high and low, and
+    \code{ASOF JOIN} finds the dimension version that is valid on a date.
+    Only the XML file needed code outside the database.
+  \item \textbf{The audit as a safety net.} It found our mistakes during
+    development, and we could explain each of the 1 to 9 checks that still
+    fail: they come from the generated data
+    (Section~\ref{sec:validation}).
+  \item \textbf{Timing every step.} The step times and
+    \code{system.query\_log} showed where the time goes, and let us trace
+    every slow run to one or two steps (Section~\ref{sec:anomalies}).
+\end{itemize}
+
+\textbf{What did not work as well.}
+\begin{itemize}
+  \item \textbf{Incremental updates.} ClickHouse has no cheap way to
+    change a few rows in place. We rebuild a changed dimension and swap it
+    in, or write new versions into a \code{ReplacingMergeTree} table. These
+    steps read the whole history, so an Incremental Update processes 18 to
+    32 times fewer rows per second than the Historical Load, and its time
+    grows with the data warehouse, not with the batch.
+  \item \textbf{No transactions.} The data stays consistent because of
+    the order of the steps, not because of the database. The three tables
+    of cluster~B are swapped one after the other, not as one unit.
+  \item \textbf{The limits of our machine.} Memory and disk stopped us at
+    SF-100. At that SF, the time spent reading the source files changes
+    from run to run, and $E_H$ varies by 31\,\%
+    (Section~\ref{sec:phasetimes}).
+  \item \textbf{The official numbers.} The official phase times were
+    unreliable on our machine, and the 1800\,s floor of the metric hides
+    the speed of our incremental phases (Section~\ref{sec:metric}).
+\end{itemize}
+
+\textbf{What we would do differently.}
+\begin{itemize}
+  \item \textbf{Check the clock and the data at every SF before the
+    campaign.} We found the steps of the clock, and the audit failures of
+    SF-20 and SF-50, only in the results of the campaign.
+  \item \textbf{Measure on a dedicated Linux machine.} WSL2 on a desktop
+    gave us a drifting clock and a host that competes for memory.
+  \item \textbf{Read less in the incremental phases.} For example, keep
+    only the last year of prices for the 52-week window, and rebuild only
+    the customers and accounts that changed.
+  \item \textbf{Convert the XML file faster.} The conversion runs in Python
+    on a single thread and takes about a tenth of the Historical Load at
+    SF-100.
+\end{itemize}
+
+Overall, ClickHouse loads a data warehouse in bulk very well. Maintaining
+it day by day also works at our scale, but it needs more design work than
+in a database with updates and transactions.
 
 % =====================================================================
 \begin{thebibliography}{9}
